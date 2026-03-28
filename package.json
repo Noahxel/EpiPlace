@@ -1,0 +1,15 @@
+{
+  "name": "epiplace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Collaborative Pixel Canvas via Discord & Web - Fully Serverless on GCP",
+  "scripts": {
+    "install:all": "npm install --prefix shared && npm install --prefix frontend && for dir in functions/*/; do npm install --prefix $dir; done",
+    "build:shared": "npm run build --prefix shared",
+    "build:functions": "for dir in functions/*/; do npm run build --prefix $dir; done",
+    "build:frontend": "npm run build --prefix frontend",
+    "build": "npm run build:shared && npm run build:functions && npm run build:frontend",
+    "dev:frontend": "npm run dev --prefix frontend",
+    "lint": "npm run lint --prefix frontend"
+  }
+}

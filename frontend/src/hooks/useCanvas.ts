@@ -1,0 +1,81 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { CanvasData, Pixel, Session } from "../types";
+import { getCanvas, getSession } from "../services/api";
+import { CHUNK_SIZE } from "../types";
+
+export interface CanvasPixel extends Pixel {
+  x: number;
+  y: number;
+}
+
+export function useCanvas(pollIntervalMs = 3000) {
+  const [pixels, setPixels] = useState<Map<string, CanvasPixel>>(new Map());
+  const [session, setSession] = useState<Session>({ status: "stopped" });
+  const [loading, setLoading] = useState(true);
+  const intervalRef = useRef<ReturnType<typeof setInterval>>(undefined);
+
+  const parseCanvasData = useCallback(
+    (data: CanvasData): Map<string, CanvasPixel> => {
+      const map = new Map<string, CanvasPixel>();
+      for (const [chunkId, chunkPixels] of Object.entries(data)) {
+        const parts = chunkId.split("_");
+        const chunkX = parseInt(parts[1]);
+        const chunkY = parseInt(parts[2]);
+        for (const [localKey, pixel] of Object.entries(chunkPixels)) {
+          const [lx, ly] = localKey.split("_").map(Number);
+          const x = chunkX * CHUNK_SIZE + lx;
+          const y = chunkY * CHUNK_SIZE + ly;
+          map.set(`${x},${y}`, { ...pixel, x, y });
+        }
+      }
+      return map;
+    },
+    [],
+  );
+
+  const fetchCanvas = useCallback(async () => {
+    try {
+      const [canvasRes, sessionRes] = await Promise.all([
+        getCanvas(),
+        getSession(),
+      ]);
+      if (canvasRes.success && canvasRes.data) {
+        setPixels(parseCanvasData(canvasRes.data));
+      }
+      if (sessionRes.success && sessionRes.data) {
+        setSession(sessionRes.data);
+      }
+    } catch (err) {
+      console.error("Failed to fetch canvas:", err);
+    } finally {
+      setLoading(false);
+    }
+  }, [parseCanvasData]);
+
+  // Optimistic local update when user draws
+  const setLocalPixel = useCallback(
+    (x: number, y: number, color: string, userId: string, username: string) => {
+      setPixels((prev) => {
+        const next = new Map(prev);
+        next.set(`${x},${y}`, {
+          x,
+          y,
+          color,
+          userId,
+          username,
+          updatedAt: new Date().toISOString(),
+        });
+        return next;
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    fetchCanvas();
+    intervalRef.current = setInterval(fetchCanvas, pollIntervalMs);
+    return () => clearInterval(intervalRef.current);
+  }, [fetchCanvas, pollIntervalMs]);
+
+  return { pixels, session, loading, fetchCanvas, setLocalPixel };
+}
