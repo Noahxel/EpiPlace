@@ -5,6 +5,14 @@ terraform {
       source  = "hashicorp/google"
       version = "~> 5.0"
     }
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.0"
+    }
+    time = {
+      source  = "hashicorp/time"
+      version = "~> 0.9"
+    }
   }
 }
 
@@ -50,9 +58,11 @@ resource "google_storage_bucket" "function_source" {
 # ─── Firestore Database ─────────────────────────────────────────────────────
 
 resource "google_firestore_database" "default" {
-  name        = "(default)"
-  location_id = var.region
-  type        = "FIRESTORE_NATIVE"
+  name                    = "(default)"
+  location_id             = var.region
+  type                    = "FIRESTORE_NATIVE"
+  delete_protection_state = "DELETE_PROTECTION_DISABLED"
+  deletion_policy         = "DELETE"
 }
 
 # ─── Secret Manager ──────────────────────────────────────────────────────────
@@ -214,6 +224,458 @@ resource "google_secret_manager_secret_iam_member" "auth_handler_client_secret" 
 
 # ─── Outputs ─────────────────────────────────────────────────────────────────
 
+# ─── Enable Required APIs ────────────────────────────────────────────────────
+
+resource "google_project_service" "cloudfunctions" {
+  service            = "cloudfunctions.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_project_service" "cloudbuild" {
+  service            = "cloudbuild.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_project_service" "run" {
+  service            = "run.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_project_service" "artifactregistry" {
+  service            = "artifactregistry.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_project_service" "eventarc" {
+  service            = "eventarc.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_project_service" "pubsub" {
+  service            = "pubsub.googleapis.com"
+  disable_on_destroy = false
+}
+
+# Wait for APIs to fully propagate before deploying functions
+resource "time_sleep" "wait_for_apis" {
+  create_duration = "60s"
+  depends_on = [
+    google_project_service.cloudfunctions,
+    google_project_service.cloudbuild,
+    google_project_service.run,
+    google_project_service.artifactregistry,
+    google_project_service.eventarc,
+    google_project_service.pubsub,
+  ]
+}
+
+# ─── Source Archives ─────────────────────────────────────────────────────────
+
+data "archive_file" "discord_proxy" {
+  type        = "zip"
+  source_dir  = "${path.module}/../functions/discord-proxy"
+  output_path = "${path.module}/.build/discord-proxy.zip"
+  excludes    = ["node_modules", "dist"]
+}
+
+data "archive_file" "web_proxy" {
+  type        = "zip"
+  source_dir  = "${path.module}/../functions/web-proxy"
+  output_path = "${path.module}/.build/web-proxy.zip"
+  excludes    = ["node_modules", "dist"]
+}
+
+data "archive_file" "pixel_worker" {
+  type        = "zip"
+  source_dir  = "${path.module}/../functions/pixel-worker"
+  output_path = "${path.module}/.build/pixel-worker.zip"
+  excludes    = ["node_modules", "dist"]
+}
+
+data "archive_file" "discord_worker" {
+  type        = "zip"
+  source_dir  = "${path.module}/../functions/discord-worker"
+  output_path = "${path.module}/.build/discord-worker.zip"
+  excludes    = ["node_modules", "dist"]
+}
+
+data "archive_file" "snapshot_worker" {
+  type        = "zip"
+  source_dir  = "${path.module}/../functions/snapshot-worker"
+  output_path = "${path.module}/.build/snapshot-worker.zip"
+  excludes    = ["node_modules", "dist"]
+}
+
+data "archive_file" "canvas_reader" {
+  type        = "zip"
+  source_dir  = "${path.module}/../functions/canvas-reader"
+  output_path = "${path.module}/.build/canvas-reader.zip"
+  excludes    = ["node_modules", "dist"]
+}
+
+data "archive_file" "auth_handler" {
+  type        = "zip"
+  source_dir  = "${path.module}/../functions/auth-handler"
+  output_path = "${path.module}/.build/auth-handler.zip"
+  excludes    = ["node_modules", "dist"]
+}
+
+# ─── Upload Source to GCS ────────────────────────────────────────────────────
+
+resource "google_storage_bucket_object" "discord_proxy_source" {
+  name   = "discord-proxy-${data.archive_file.discord_proxy.output_md5}.zip"
+  bucket = google_storage_bucket.function_source.name
+  source = data.archive_file.discord_proxy.output_path
+}
+
+resource "google_storage_bucket_object" "web_proxy_source" {
+  name   = "web-proxy-${data.archive_file.web_proxy.output_md5}.zip"
+  bucket = google_storage_bucket.function_source.name
+  source = data.archive_file.web_proxy.output_path
+}
+
+resource "google_storage_bucket_object" "pixel_worker_source" {
+  name   = "pixel-worker-${data.archive_file.pixel_worker.output_md5}.zip"
+  bucket = google_storage_bucket.function_source.name
+  source = data.archive_file.pixel_worker.output_path
+}
+
+resource "google_storage_bucket_object" "discord_worker_source" {
+  name   = "discord-worker-${data.archive_file.discord_worker.output_md5}.zip"
+  bucket = google_storage_bucket.function_source.name
+  source = data.archive_file.discord_worker.output_path
+}
+
+resource "google_storage_bucket_object" "snapshot_worker_source" {
+  name   = "snapshot-worker-${data.archive_file.snapshot_worker.output_md5}.zip"
+  bucket = google_storage_bucket.function_source.name
+  source = data.archive_file.snapshot_worker.output_path
+}
+
+resource "google_storage_bucket_object" "canvas_reader_source" {
+  name   = "canvas-reader-${data.archive_file.canvas_reader.output_md5}.zip"
+  bucket = google_storage_bucket.function_source.name
+  source = data.archive_file.canvas_reader.output_path
+}
+
+resource "google_storage_bucket_object" "auth_handler_source" {
+  name   = "auth-handler-${data.archive_file.auth_handler.output_md5}.zip"
+  bucket = google_storage_bucket.function_source.name
+  source = data.archive_file.auth_handler.output_path
+}
+
+# ─── Service Agent Permissions ───────────────────────────────────────────────
+
+data "google_project" "project" {}
+
+# Pub/Sub service agent needs token creator for Eventarc push
+resource "google_project_iam_member" "pubsub_token_creator" {
+  project = var.project_id
+  role    = "roles/iam.serviceAccountTokenCreator"
+  member  = "serviceAccount:service-${data.google_project.project.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+  depends_on = [google_project_service.pubsub, time_sleep.wait_for_apis]
+}
+
+# Cloud Functions service agent needs Artifact Registry access
+resource "google_project_iam_member" "cf_agent_ar_reader" {
+  project = var.project_id
+  role    = "roles/artifactregistry.reader"
+  member  = "serviceAccount:service-${data.google_project.project.number}@gcf-admin-robot.iam.gserviceaccount.com"
+  depends_on = [time_sleep.wait_for_apis]
+}
+
+# ─── Cloud Functions (HTTP) ──────────────────────────────────────────────────
+
+resource "google_cloudfunctions2_function" "discord_proxy" {
+  name     = "discord-proxy"
+  location = var.region
+
+  depends_on = [
+    time_sleep.wait_for_apis,
+    google_project_iam_member.cf_agent_ar_reader,
+  ]
+
+  build_config {
+    runtime     = "nodejs20"
+    entry_point = "discordProxy"
+    source {
+      storage_source {
+        bucket = google_storage_bucket.function_source.name
+        object = google_storage_bucket_object.discord_proxy_source.name
+      }
+    }
+  }
+
+  service_config {
+    max_instance_count    = 10
+    available_memory      = "256M"
+    timeout_seconds       = 60
+    service_account_email = google_service_account.discord_proxy_sa.email
+    ingress_settings      = "ALLOW_ALL"
+    environment_variables = {
+      PUBSUB_TOPIC = "discord-events"
+    }
+    secret_environment_variables {
+      key        = "DISCORD_PUBLIC_KEY"
+      project_id = var.project_id
+      secret     = google_secret_manager_secret.discord_public_key.secret_id
+      version    = "latest"
+    }
+  }
+}
+
+resource "google_cloudfunctions2_function" "web_proxy" {
+  name     = "web-proxy"
+  location = var.region
+
+  depends_on = [
+    time_sleep.wait_for_apis,
+    google_project_iam_member.cf_agent_ar_reader,
+  ]
+
+  build_config {
+    runtime     = "nodejs20"
+    entry_point = "webProxy"
+    source {
+      storage_source {
+        bucket = google_storage_bucket.function_source.name
+        object = google_storage_bucket_object.web_proxy_source.name
+      }
+    }
+  }
+
+  service_config {
+    max_instance_count    = 10
+    available_memory      = "256M"
+    timeout_seconds       = 60
+    service_account_email = google_service_account.web_proxy_sa.email
+    ingress_settings      = "ALLOW_ALL"
+    environment_variables = {
+      PUBSUB_TOPIC = "pixel-events"
+    }
+  }
+}
+
+resource "google_cloudfunctions2_function" "canvas_reader" {
+  name     = "canvas-reader"
+  location = var.region
+
+  depends_on = [
+    time_sleep.wait_for_apis,
+    google_project_iam_member.cf_agent_ar_reader,
+  ]
+
+  build_config {
+    runtime     = "nodejs20"
+    entry_point = "canvasReader"
+    source {
+      storage_source {
+        bucket = google_storage_bucket.function_source.name
+        object = google_storage_bucket_object.canvas_reader_source.name
+      }
+    }
+  }
+
+  service_config {
+    max_instance_count    = 10
+    available_memory      = "256M"
+    timeout_seconds       = 60
+    service_account_email = google_service_account.canvas_reader_sa.email
+    ingress_settings      = "ALLOW_ALL"
+  }
+}
+
+resource "google_cloudfunctions2_function" "auth_handler" {
+  name     = "auth-handler"
+  location = var.region
+
+  depends_on = [
+    time_sleep.wait_for_apis,
+    google_project_iam_member.cf_agent_ar_reader,
+  ]
+
+  build_config {
+    runtime     = "nodejs20"
+    entry_point = "authHandler"
+    source {
+      storage_source {
+        bucket = google_storage_bucket.function_source.name
+        object = google_storage_bucket_object.auth_handler_source.name
+      }
+    }
+  }
+
+  service_config {
+    max_instance_count    = 10
+    available_memory      = "256M"
+    timeout_seconds       = 60
+    service_account_email = google_service_account.auth_handler_sa.email
+    ingress_settings      = "ALLOW_ALL"
+    environment_variables = {
+      DISCORD_CLIENT_ID = var.discord_client_id
+      FRONTEND_URL      = var.frontend_url
+    }
+    secret_environment_variables {
+      key        = "DISCORD_CLIENT_SECRET"
+      project_id = var.project_id
+      secret     = google_secret_manager_secret.discord_client_secret.secret_id
+      version    = "latest"
+    }
+  }
+}
+
+# ─── Cloud Functions (Pub/Sub Triggered) ─────────────────────────────────────
+
+resource "google_cloudfunctions2_function" "discord_worker" {
+  name     = "discord-worker"
+  location = var.region
+
+  depends_on = [
+    time_sleep.wait_for_apis,
+    google_project_iam_member.cf_agent_ar_reader,
+    google_project_iam_member.pubsub_token_creator,
+  ]
+
+  build_config {
+    runtime     = "nodejs20"
+    entry_point = "discordWorker"
+    source {
+      storage_source {
+        bucket = google_storage_bucket.function_source.name
+        object = google_storage_bucket_object.discord_worker_source.name
+      }
+    }
+  }
+
+  service_config {
+    max_instance_count    = 10
+    available_memory      = "256M"
+    timeout_seconds       = 120
+    service_account_email = google_service_account.discord_worker_sa.email
+    ingress_settings      = "ALLOW_INTERNAL_ONLY"
+    environment_variables = {
+      PIXEL_TOPIC    = "pixel-events"
+      SNAPSHOT_TOPIC = "snapshot-events"
+    }
+  }
+
+  event_trigger {
+    trigger_region = var.region
+    event_type     = "google.cloud.pubsub.topic.v1.messagePublished"
+    pubsub_topic   = google_pubsub_topic.discord_events.id
+    retry_policy   = "RETRY_POLICY_RETRY"
+  }
+}
+
+resource "google_cloudfunctions2_function" "pixel_worker" {
+  name     = "pixel-worker"
+  location = var.region
+
+  depends_on = [
+    time_sleep.wait_for_apis,
+    google_project_iam_member.cf_agent_ar_reader,
+    google_project_iam_member.pubsub_token_creator,
+  ]
+
+  build_config {
+    runtime     = "nodejs20"
+    entry_point = "pixelWorker"
+    source {
+      storage_source {
+        bucket = google_storage_bucket.function_source.name
+        object = google_storage_bucket_object.pixel_worker_source.name
+      }
+    }
+  }
+
+  service_config {
+    max_instance_count    = 10
+    available_memory      = "256M"
+    timeout_seconds       = 60
+    service_account_email = google_service_account.pixel_worker_sa.email
+    ingress_settings      = "ALLOW_INTERNAL_ONLY"
+  }
+
+  event_trigger {
+    trigger_region = var.region
+    event_type     = "google.cloud.pubsub.topic.v1.messagePublished"
+    pubsub_topic   = google_pubsub_topic.pixel_events.id
+    retry_policy   = "RETRY_POLICY_RETRY"
+  }
+}
+
+resource "google_cloudfunctions2_function" "snapshot_worker" {
+  name     = "snapshot-worker"
+  location = var.region
+
+  depends_on = [
+    time_sleep.wait_for_apis,
+    google_project_iam_member.cf_agent_ar_reader,
+    google_project_iam_member.pubsub_token_creator,
+  ]
+
+  build_config {
+    runtime     = "nodejs20"
+    entry_point = "snapshotWorker"
+    source {
+      storage_source {
+        bucket = google_storage_bucket.function_source.name
+        object = google_storage_bucket_object.snapshot_worker_source.name
+      }
+    }
+  }
+
+  service_config {
+    max_instance_count    = 5
+    available_memory      = "512M"
+    timeout_seconds       = 300
+    service_account_email = google_service_account.snapshot_worker_sa.email
+    ingress_settings      = "ALLOW_INTERNAL_ONLY"
+    environment_variables = {
+      SNAPSHOT_BUCKET = google_storage_bucket.snapshots.name
+    }
+  }
+
+  event_trigger {
+    trigger_region = var.region
+    event_type     = "google.cloud.pubsub.topic.v1.messagePublished"
+    pubsub_topic   = google_pubsub_topic.snapshot_events.id
+    retry_policy   = "RETRY_POLICY_RETRY"
+  }
+}
+
+# ─── Public Access for HTTP Functions ────────────────────────────────────────
+
+resource "google_cloud_run_v2_service_iam_member" "discord_proxy_public" {
+  name     = google_cloudfunctions2_function.discord_proxy.name
+  location = var.region
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}
+
+resource "google_cloud_run_v2_service_iam_member" "web_proxy_public" {
+  name     = google_cloudfunctions2_function.web_proxy.name
+  location = var.region
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}
+
+resource "google_cloud_run_v2_service_iam_member" "canvas_reader_public" {
+  name     = google_cloudfunctions2_function.canvas_reader.name
+  location = var.region
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}
+
+resource "google_cloud_run_v2_service_iam_member" "auth_handler_public" {
+  name     = google_cloudfunctions2_function.auth_handler.name
+  location = var.region
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}
+
+# ─── Outputs ─────────────────────────────────────────────────────────────────
+
 output "pubsub_topics" {
   value = {
     discord_events  = google_pubsub_topic.discord_events.name
@@ -225,4 +687,13 @@ output "pubsub_topics" {
 
 output "snapshot_bucket" {
   value = google_storage_bucket.snapshots.name
+}
+
+output "function_urls" {
+  value = {
+    discord_proxy = google_cloudfunctions2_function.discord_proxy.service_config[0].uri
+    web_proxy     = google_cloudfunctions2_function.web_proxy.service_config[0].uri
+    canvas_reader = google_cloudfunctions2_function.canvas_reader.service_config[0].uri
+    auth_handler  = google_cloudfunctions2_function.auth_handler.service_config[0].uri
+  }
 }

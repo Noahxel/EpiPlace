@@ -7,10 +7,13 @@ import type {
   User,
 } from "../types";
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
+const AUTH_URL = import.meta.env.VITE_AUTH_URL || "http://localhost:8080";
+const CANVAS_URL = import.meta.env.VITE_CANVAS_URL || "http://localhost:8081";
+const WEB_PROXY_URL =
+  import.meta.env.VITE_WEB_PROXY_URL || "http://localhost:8082";
 
 async function request<T>(
-  path: string,
+  url: string,
   options: RequestInit = {},
 ): Promise<ApiResponse<T>> {
   const token = localStorage.getItem("auth_token");
@@ -22,50 +25,50 @@ async function request<T>(
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  const res = await fetch(url, { ...options, headers });
   return res.json() as Promise<ApiResponse<T>>;
 }
 
 // ─── Auth ────────────────────────────────────────────────────────────────────
 
 export function getLoginUrl(): string {
-  return `${API_BASE}/auth/login`;
+  return `${AUTH_URL}/login`;
 }
 
 export async function exchangeCode(
   code: string,
 ): Promise<ApiResponse<AuthData>> {
-  return request<AuthData>("/auth/callback", {
+  return request<AuthData>(`${AUTH_URL}/callback`, {
     method: "POST",
     body: JSON.stringify({ code }),
   });
 }
 
 export async function getMe(): Promise<ApiResponse<User>> {
-  return request<User>("/auth/me");
+  return request<User>(`${AUTH_URL}/me`);
 }
 
 // ─── Canvas ──────────────────────────────────────────────────────────────────
 
 export async function getCanvas(): Promise<ApiResponse<CanvasData>> {
-  return request<CanvasData>("/canvas");
+  return request<CanvasData>(`${CANVAS_URL}/`);
 }
 
 export async function getChunks(
   ids: string[],
 ): Promise<ApiResponse<CanvasData>> {
-  return request<CanvasData>(`/canvas/chunks?ids=${ids.join(",")}`);
+  return request<CanvasData>(`${CANVAS_URL}/chunks?ids=${ids.join(",")}`);
 }
 
 export async function getPixelInfo(
   x: number,
   y: number,
 ): Promise<ApiResponse<Pixel | null>> {
-  return request<Pixel | null>(`/canvas/pixel?x=${x}&y=${y}`);
+  return request<Pixel | null>(`${CANVAS_URL}/pixel?x=${x}&y=${y}`);
 }
 
 export async function getSession(): Promise<ApiResponse<Session>> {
-  return request<Session>("/canvas/session");
+  return request<Session>(`${CANVAS_URL}/session`);
 }
 
 // ─── Draw ────────────────────────────────────────────────────────────────────
@@ -75,7 +78,7 @@ export async function drawPixel(
   y: number,
   color: string,
 ): Promise<ApiResponse<{ message: string }>> {
-  return request<{ message: string }>("/draw", {
+  return request<{ message: string }>(WEB_PROXY_URL, {
     method: "POST",
     body: JSON.stringify({
       type: "PIXEL_DRAW",
