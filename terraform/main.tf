@@ -514,6 +514,7 @@ resource "google_cloudfunctions2_function" "auth_handler" {
     environment_variables = {
       DISCORD_CLIENT_ID = var.discord_client_id
       FRONTEND_URL      = var.frontend_url
+      REDIRECT_URI      = "${var.frontend_url}callback"
     }
     secret_environment_variables {
       key        = "DISCORD_CLIENT_SECRET"

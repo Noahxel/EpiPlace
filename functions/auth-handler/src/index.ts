@@ -7,7 +7,7 @@ const DISCORD_API_BASE = "https://discord.com/api/v10";
 const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || "";
 const DISCORD_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || "";
 const REDIRECT_URI = process.env.REDIRECT_URI || "";
-const FRONTEND_URL = process.env.FRONTEND_URL || "";
+const FRONTEND_URL = (process.env.FRONTEND_URL || "").replace(/\/+$/, "");
 
 ff.http("authHandler", async (req, res) => {
   // CORS
@@ -138,7 +138,7 @@ ff.http("authHandler", async (req, res) => {
     res.status(200).json({
       success: true,
       data: {
-        userId: session.userId,
+        id: session.userId,
         username: session.username,
         avatar: session.avatar,
       },

@@ -34,8 +34,9 @@ export default function PixiCanvas({
   const pixelGraphicsRef = useRef<Map<string, Graphics>>(new Map());
 
   // Panning state
-  const dragging = useRef(false);
+  const panning = useRef(false);
   const lastPos = useRef({ x: 0, y: 0 });
+  const clickStart = useRef({ x: 0, y: 0 });
 
   // Zoom state
   const [zoom, setZoom] = useState(1);
@@ -87,14 +88,14 @@ export default function PixiCanvas({
     // ─── Events ────────────────────────────────────────────────
 
     world.on("pointerdown", (e: FederatedPointerEvent) => {
-      if (e.button === 1 || e.button === 2) {
-        // Middle or right click: start pan
-        dragging.current = true;
-        lastPos.current = { x: e.globalX, y: e.globalY };
-      } else if (e.button === 0) {
-        // Track for distinguishing click vs drag
-        dragging.current = false;
-        lastPos.current = { x: e.globalX, y: e.globalY };
+      lastPos.current = { x: e.globalX, y: e.globalY };
+      clickStart.current = { x: e.globalX, y: e.globalY };
+      if (e.button === 0) {
+        // Left click: track for pixel placement (no panning)
+        panning.current = false;
+      } else {
+        // Middle/right click: start panning
+        panning.current = true;
       }
     });
 
@@ -102,8 +103,8 @@ export default function PixiCanvas({
       const dx = e.globalX - lastPos.current.x;
       const dy = e.globalY - lastPos.current.y;
 
-      if (e.buttons > 0 && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
-        dragging.current = true;
+      // Only pan with middle/right button drag
+      if (panning.current && e.buttons > 0) {
         world.x += dx;
         world.y += dy;
         lastPos.current = { x: e.globalX, y: e.globalY };
@@ -122,13 +123,18 @@ export default function PixiCanvas({
     });
 
     world.on("pointerup", (e: FederatedPointerEvent) => {
-      if (!dragging.current && e.button === 0) {
-        const local = world.toLocal(e.global);
-        const gx = Math.floor(local.x / PIXEL_SIZE);
-        const gy = Math.floor(local.y / PIXEL_SIZE);
-        onPixelClick(gx, gy);
+      if (e.button === 0 && !panning.current) {
+        // Left click: place pixel (only if we didn't pan)
+        const totalDx = Math.abs(e.globalX - clickStart.current.x);
+        const totalDy = Math.abs(e.globalY - clickStart.current.y);
+        if (totalDx < 6 && totalDy < 6) {
+          const local = world.toLocal(e.global);
+          const gx = Math.floor(local.x / PIXEL_SIZE);
+          const gy = Math.floor(local.y / PIXEL_SIZE);
+          onPixelClick(gx, gy);
+        }
       }
-      dragging.current = false;
+      panning.current = false;
     });
 
     // Zoom with mouse wheel
@@ -212,7 +218,7 @@ export default function PixiCanvas({
       style={{
         width: "100%",
         height: "100%",
-        cursor: dragging.current ? "grabbing" : "crosshair",
+        cursor: "crosshair",
         overflow: "hidden",
       }}
       onContextMenu={(e) => e.preventDefault()}

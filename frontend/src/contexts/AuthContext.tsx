@@ -19,21 +19,11 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
-const DEV_MODE = import.meta.env.VITE_DEV_MODE === "true";
-
-const DEV_USER: User = {
-  id: "dev-user-123",
-  username: "DevUser",
-  avatar: "",
-};
-
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(DEV_MODE ? DEV_USER : null);
-  const [loading, setLoading] = useState(!DEV_MODE);
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (DEV_MODE) return;
-
     const token = localStorage.getItem("auth_token");
     if (!token) {
       setLoading(false);
@@ -58,9 +48,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(() => {
-    const apiBase =
-      import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
-    window.location.href = `${apiBase}/auth/login`;
+    const authUrl = import.meta.env.VITE_AUTH_URL || "http://localhost:8080";
+    window.location.href = `${authUrl}/login`;
   }, []);
 
   const logout = useCallback(() => {
