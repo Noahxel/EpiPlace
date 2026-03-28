@@ -1,8 +1,0 @@
-# Example values — copy to terraform.tfvars and fill in real values
-project_id            = "your-gcp-project-id"
-region                = "europe-west1"
-discord_public_key    = ""
-discord_client_id     = ""
-discord_client_secret = ""
-discord_bot_token     = ""
-frontend_url          = "https://your-frontend-url.com"
