@@ -156,6 +156,13 @@ resource "google_pubsub_topic_iam_member" "web_proxy_publish" {
   member = "serviceAccount:${google_service_account.web_proxy_sa.email}"
 }
 
+# Web proxy: can also publish to pixel-events topic (for PIXEL_DRAW events)
+resource "google_pubsub_topic_iam_member" "web_proxy_publish_pixel" {
+  topic  = google_pubsub_topic.pixel_events.name
+  role   = "roles/pubsub.publisher"
+  member = "serviceAccount:${google_service_account.web_proxy_sa.email}"
+}
+
 # Pixel worker: can read/write Firestore
 resource "google_project_iam_member" "pixel_worker_firestore" {
   project = var.project_id

@@ -1,11 +1,16 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 import PixiCanvas from "../components/PixiCanvas";
+import type { PixiCanvasHandle } from "../components/PixiCanvas";
 import ColorPicker from "../components/ColorPicker";
 import Toolbar from "../components/Toolbar";
-import PixelInfo from "../components/PixelInfo";
+import Teleporter from "../components/Teleporter";
+import { useToast, ToastContainer } from "../components/Toast";
 import { useCanvas } from "../hooks/useCanvas";
 import { useAuth } from "../contexts/AuthContext";
 import { drawPixel } from "../services/api";
+
+const RATE_LIMIT_MAX = 20;
+const RATE_LIMIT_WINDOW_MS = 60_000;
 
 export default function CanvasPage() {
   const { user } = useAuth();
@@ -15,19 +20,54 @@ export default function CanvasPage() {
     x: number;
     y: number;
   } | null>(null);
-  const [selectedPixel, setSelectedPixel] = useState<{
-    x: number;
-    y: number;
-  } | null>(null);
+  const canvasRef = useRef<PixiCanvasHandle>(null);
+  const { toasts, showToast } = useToast();
+
+  // Client-side rate limit tracking (persisted across refresh)
+  const placeTimes = useRef<number[]>(
+    (() => {
+      try {
+        const stored = JSON.parse(
+          localStorage.getItem("epiplace_placeTimes") || "[]",
+        );
+        const now = Date.now();
+        return stored.filter((t: number) => now - t < RATE_LIMIT_WINDOW_MS);
+      } catch {
+        return [];
+      }
+    })(),
+  );
+
+  const savePlaceTimes = () => {
+    localStorage.setItem(
+      "epiplace_placeTimes",
+      JSON.stringify(placeTimes.current),
+    );
+  };
 
   const handlePixelClick = useCallback(
     async (x: number, y: number) => {
       if (!user) return;
       if (session.status !== "active") return;
 
+      // Client-side rate limit check
+      const now = Date.now();
+      placeTimes.current = placeTimes.current.filter(
+        (t) => now - t < RATE_LIMIT_WINDOW_MS,
+      );
+      if (placeTimes.current.length >= RATE_LIMIT_MAX) {
+        const oldest = placeTimes.current[0];
+        const waitSec = Math.ceil(
+          (RATE_LIMIT_WINDOW_MS - (now - oldest)) / 1000,
+        );
+        showToast(`⏳ Rate limit! Wait ${waitSec}s before placing a pixel.`);
+        return;
+      }
+      placeTimes.current.push(now);
+      savePlaceTimes();
+
       // Optimistic update
       setLocalPixel(x, y, selectedColor, user.id, user.username);
-      setSelectedPixel({ x, y });
 
       try {
         await drawPixel(x, y, selectedColor);
@@ -35,7 +75,7 @@ export default function CanvasPage() {
         console.error("Failed to draw pixel:", err);
       }
     },
-    [user, session.status, selectedColor, setLocalPixel],
+    [user, session.status, selectedColor, setLocalPixel, showToast],
   );
 
   const handlePixelHover = useCallback((x: number, y: number) => {
@@ -51,10 +91,15 @@ export default function CanvasPage() {
         background: "#0a0a1a",
       }}
     >
-      <Toolbar session={session} hoveredPixel={hoveredPixel} />
+      <Toolbar
+        session={session}
+        hoveredPixel={hoveredPixel}
+        placeTimes={placeTimes}
+      />
 
       <div style={{ flex: 1, position: "relative", overflow: "hidden" }}>
         <PixiCanvas
+          ref={canvasRef}
           pixels={pixels}
           selectedColor={selectedColor}
           onPixelClick={handlePixelClick}
@@ -73,8 +118,22 @@ export default function CanvasPage() {
           <ColorPicker selected={selectedColor} onSelect={setSelectedColor} />
         </div>
 
-        {/* Right sidebar: pixel info */}
-        {selectedPixel && (
+        {/* Teleporter - bottom left */}
+        <div
+          style={{
+            position: "absolute",
+            left: 12,
+            bottom: 12,
+            zIndex: 10,
+          }}
+        >
+          <Teleporter
+            onTeleport={(x, y) => canvasRef.current?.teleportTo(x, y)}
+          />
+        </div>
+
+        {/* Right sidebar: pixel info on hover */}
+        {hoveredPixel && pixels.has(`${hoveredPixel.x},${hoveredPixel.y}`) && (
           <div
             style={{
               position: "absolute",
@@ -83,7 +142,53 @@ export default function CanvasPage() {
               zIndex: 10,
             }}
           >
-            <PixelInfo x={selectedPixel.x} y={selectedPixel.y} />
+            {(() => {
+              const p = pixels.get(`${hoveredPixel.x},${hoveredPixel.y}`)!;
+              return (
+                <div
+                  style={{
+                    background: "#1a1a2e",
+                    color: "#fff",
+                    padding: 12,
+                    borderRadius: 8,
+                    fontSize: 13,
+                    fontFamily: "monospace",
+                    minWidth: 200,
+                  }}
+                >
+                  <div style={{ fontWeight: "bold", marginBottom: 8 }}>
+                    Pixel ({hoveredPixel.x}, {hoveredPixel.y})
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      marginBottom: 4,
+                    }}
+                  >
+                    <span>Color:</span>
+                    <div
+                      style={{
+                        width: 20,
+                        height: 20,
+                        backgroundColor: p.color,
+                        border: "1px solid #555",
+                        borderRadius: 3,
+                      }}
+                    />
+                    <span style={{ color: "#aaa" }}>{p.color}</span>
+                  </div>
+                  <div>
+                    Author:{" "}
+                    <span style={{ color: "#4488ff" }}>{p.username}</span>
+                  </div>
+                  <div style={{ color: "#888", fontSize: 11, marginTop: 4 }}>
+                    {new Date(p.updatedAt).toLocaleString()}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -111,6 +216,7 @@ export default function CanvasPage() {
           </div>
         )}
       </div>
+      <ToastContainer toasts={toasts} />
     </div>
   );
 }

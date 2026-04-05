@@ -3,6 +3,7 @@ import type {
   AuthData,
   CanvasData,
   Pixel,
+  RateLimitInfo,
   Session,
   User,
 } from "../types";
@@ -69,6 +70,14 @@ export async function getPixelInfo(
 
 export async function getSession(): Promise<ApiResponse<Session>> {
   return request<Session>(`${CANVAS_URL}/session`);
+}
+
+export async function getRateLimit(
+  userId: string,
+): Promise<ApiResponse<RateLimitInfo>> {
+  return request<RateLimitInfo>(
+    `${CANVAS_URL}/ratelimit?userId=${encodeURIComponent(userId)}`,
+  );
 }
 
 // ─── Draw ────────────────────────────────────────────────────────────────────

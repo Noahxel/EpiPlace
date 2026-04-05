@@ -33,6 +33,54 @@ ff.http("canvasReader", async (req, res) => {
       return;
     }
 
+    // GET /ratelimit?userId=X - Get rate limit status for a user
+    if (path === "/ratelimit") {
+      const userId = req.query.userId as string;
+      if (!userId) {
+        res
+          .status(400)
+          .json({ success: false, error: "Missing userId parameter" });
+        return;
+      }
+
+      const RATE_LIMIT_MAX = 20;
+      const RATE_LIMIT_WINDOW_MS = 60_000;
+      const now = Date.now();
+
+      const rateLimitRef = db.collection("rate_limits").doc(userId);
+      const doc = await rateLimitRef.get();
+
+      if (!doc.exists) {
+        res.status(200).json({
+          success: true,
+          data: { remaining: RATE_LIMIT_MAX, resetIn: 0, max: RATE_LIMIT_MAX },
+        });
+        return;
+      }
+
+      const data = doc.data()!;
+      const windowStart = data.windowStart as number;
+      const elapsed = now - windowStart;
+
+      if (elapsed >= RATE_LIMIT_WINDOW_MS) {
+        res.status(200).json({
+          success: true,
+          data: { remaining: RATE_LIMIT_MAX, resetIn: 0, max: RATE_LIMIT_MAX },
+        });
+        return;
+      }
+
+      const count = (data.count as number) || 0;
+      const remaining = Math.max(0, RATE_LIMIT_MAX - count);
+      const resetIn = Math.ceil((RATE_LIMIT_WINDOW_MS - elapsed) / 1000);
+
+      res.status(200).json({
+        success: true,
+        data: { remaining, resetIn, max: RATE_LIMIT_MAX },
+      });
+      return;
+    }
+
     // GET /pixel?x=N&y=N - Get single pixel info
     if (path === "/pixel") {
       const x = parseInt(req.query.x as string);

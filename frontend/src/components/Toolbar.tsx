@@ -1,13 +1,47 @@
+import { useEffect, useState, useRef } from "react";
 import { useAuth } from "../contexts/AuthContext";
 import type { Session } from "../types";
+
+const RATE_LIMIT_MAX = 20;
+const RATE_LIMIT_WINDOW_MS = 60_000;
 
 interface ToolbarProps {
   session: Session;
   hoveredPixel: { x: number; y: number } | null;
+  placeTimes: React.RefObject<number[]>;
 }
 
-export default function Toolbar({ session, hoveredPixel }: ToolbarProps) {
+export default function Toolbar({
+  session,
+  hoveredPixel,
+  placeTimes,
+}: ToolbarProps) {
   const { user, logout } = useAuth();
+  const [remaining, setRemaining] = useState(RATE_LIMIT_MAX);
+  const [resetIn, setResetIn] = useState(0);
+  const tickRef = useRef<ReturnType<typeof setInterval>>(undefined);
+
+  // Recalculate remaining every second from placeTimes
+  useEffect(() => {
+    const tick = () => {
+      const now = Date.now();
+      const times = placeTimes.current.filter(
+        (t) => now - t < RATE_LIMIT_WINDOW_MS,
+      );
+      placeTimes.current = times;
+      const rem = Math.max(0, RATE_LIMIT_MAX - times.length);
+      setRemaining(rem);
+      if (rem === 0 && times.length > 0) {
+        const oldest = times[0];
+        setResetIn(Math.ceil((RATE_LIMIT_WINDOW_MS - (now - oldest)) / 1000));
+      } else {
+        setResetIn(0);
+      }
+    };
+    tick();
+    tickRef.current = setInterval(tick, 1000);
+    return () => clearInterval(tickRef.current);
+  }, [placeTimes]);
 
   return (
     <div
@@ -46,6 +80,21 @@ export default function Toolbar({ session, hoveredPixel }: ToolbarProps) {
         {hoveredPixel && (
           <span style={{ color: "#aaa" }}>
             ({hoveredPixel.x}, {hoveredPixel.y})
+          </span>
+        )}
+        {user && (
+          <span
+            style={{
+              padding: "2px 8px",
+              borderRadius: 4,
+              fontSize: 12,
+              background: remaining === 0 ? "#6a2d2d" : "#1a1a2e",
+              color: remaining === 0 ? "#ff6b6b" : "#aaa",
+            }}
+            title={`Rate limit: ${remaining}/${RATE_LIMIT_MAX} pixels`}
+          >
+            🎨 {remaining}/{RATE_LIMIT_MAX}
+            {resetIn > 0 && remaining === 0 && ` (${resetIn}s)`}
           </span>
         )}
         {user && (

@@ -13,6 +13,10 @@ export function useCanvas(pollIntervalMs = 3000) {
   const [session, setSession] = useState<Session>({ status: "stopped" });
   const [loading, setLoading] = useState(true);
   const intervalRef = useRef<ReturnType<typeof setInterval>>(undefined);
+  // Track locally placed pixels with timestamps so poll doesn't overwrite them
+  const localPixelsRef = useRef<
+    Map<string, { pixel: CanvasPixel; placedAt: number }>
+  >(new Map());
 
   const parseCanvasData = useCallback(
     (data: CanvasData): Map<string, CanvasPixel> => {
@@ -40,7 +44,21 @@ export function useCanvas(pollIntervalMs = 3000) {
         getSession(),
       ]);
       if (canvasRes.success && canvasRes.data) {
-        setPixels(parseCanvasData(canvasRes.data));
+        const serverPixels = parseCanvasData(canvasRes.data);
+        // Merge: keep local optimistic pixels for 10s grace period
+        const now = Date.now();
+        const local = localPixelsRef.current;
+        // Clean expired local entries
+        for (const [key, entry] of local) {
+          if (now - entry.placedAt > 10_000) {
+            local.delete(key);
+          }
+        }
+        // Overlay local pixels onto server data
+        for (const [key, entry] of local) {
+          serverPixels.set(key, entry.pixel);
+        }
+        setPixels(serverPixels);
       }
       if (sessionRes.success && sessionRes.data) {
         setSession(sessionRes.data);
@@ -55,16 +73,20 @@ export function useCanvas(pollIntervalMs = 3000) {
   // Optimistic local update when user draws
   const setLocalPixel = useCallback(
     (x: number, y: number, color: string, userId: string, username: string) => {
+      const key = `${x},${y}`;
+      const pixel: CanvasPixel = {
+        x,
+        y,
+        color,
+        userId,
+        username,
+        updatedAt: new Date().toISOString(),
+      };
+      // Store in local overlay so poll doesn't erase it
+      localPixelsRef.current.set(key, { pixel, placedAt: Date.now() });
       setPixels((prev) => {
         const next = new Map(prev);
-        next.set(`${x},${y}`, {
-          x,
-          y,
-          color,
-          userId,
-          username,
-          updatedAt: new Date().toISOString(),
-        });
+        next.set(key, pixel);
         return next;
       });
     },

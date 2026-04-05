@@ -30,6 +30,12 @@ export interface Session {
   updatedAt?: string;
 }
 
+export interface RateLimitInfo {
+  remaining: number;
+  resetIn: number;
+  max: number;
+}
+
 export interface ApiResponse<T = unknown> {
   success: boolean;
   data?: T;
