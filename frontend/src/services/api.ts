@@ -8,10 +8,14 @@ import type {
   User,
 } from "../types";
 
-const AUTH_URL = import.meta.env.VITE_AUTH_URL || "http://localhost:8080";
-const CANVAS_URL = import.meta.env.VITE_CANVAS_URL || "http://localhost:8081";
-const WEB_PROXY_URL =
-  import.meta.env.VITE_WEB_PROXY_URL || "http://localhost:8082";
+const API_GATEWAY_URL = (
+  import.meta.env.VITE_API_GATEWAY_URL || "http://localhost:8080"
+).replace(/\/+$/, "");
+
+// Derived base paths through the API Gateway
+const AUTH_URL = `${API_GATEWAY_URL}/auth`;
+const CANVAS_URL = `${API_GATEWAY_URL}/canvas`;
+const DRAW_URL = `${API_GATEWAY_URL}/draw`;
 
 async function request<T>(
   url: string,
@@ -27,7 +31,15 @@ async function request<T>(
   }
 
   const res = await fetch(url, { ...options, headers });
-  return res.json() as Promise<ApiResponse<T>>;
+  const body = (await res.json()) as ApiResponse<T>;
+
+  if (res.status === 429) {
+    const err = new Error(body.error || "Rate limit exceeded");
+    (err as any).status = 429;
+    throw err;
+  }
+
+  return body;
 }
 
 // ─── Auth ────────────────────────────────────────────────────────────────────
@@ -52,7 +64,7 @@ export async function getMe(): Promise<ApiResponse<User>> {
 // ─── Canvas ──────────────────────────────────────────────────────────────────
 
 export async function getCanvas(): Promise<ApiResponse<CanvasData>> {
-  return request<CanvasData>(`${CANVAS_URL}/`);
+  return request<CanvasData>(CANVAS_URL);
 }
 
 export async function getChunks(
@@ -87,7 +99,7 @@ export async function drawPixel(
   y: number,
   color: string,
 ): Promise<ApiResponse<{ message: string }>> {
-  return request<{ message: string }>(WEB_PROXY_URL, {
+  return request<{ message: string }>(DRAW_URL, {
     method: "POST",
     body: JSON.stringify({
       type: "PIXEL_DRAW",

@@ -114,7 +114,9 @@ ff.http("authHandler", async (req, res) => {
 
   // GET /me - Validate session and return user info
   if (path === "/me" && req.method === "GET") {
-    const authHeader = req.headers.authorization;
+    // API Gateway replaces Authorization with its own JWT; original is in X-Forwarded-Authorization
+    const authHeader = (req.headers["x-forwarded-authorization"] ||
+      req.headers.authorization) as string | undefined;
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
       res.status(401).json({ success: false, error: "Missing authorization" });
       return;

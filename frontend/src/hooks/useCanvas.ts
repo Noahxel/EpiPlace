@@ -93,11 +93,29 @@ export function useCanvas(pollIntervalMs = 3000) {
     [],
   );
 
+  // Revert an optimistic pixel (e.g. when server rejects it)
+  const removeLocalPixel = useCallback((x: number, y: number) => {
+    const key = `${x},${y}`;
+    localPixelsRef.current.delete(key);
+    setPixels((prev) => {
+      const next = new Map(prev);
+      next.delete(key);
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     fetchCanvas();
     intervalRef.current = setInterval(fetchCanvas, pollIntervalMs);
     return () => clearInterval(intervalRef.current);
   }, [fetchCanvas, pollIntervalMs]);
 
-  return { pixels, session, loading, fetchCanvas, setLocalPixel };
+  return {
+    pixels,
+    session,
+    loading,
+    fetchCanvas,
+    setLocalPixel,
+    removeLocalPixel,
+  };
 }

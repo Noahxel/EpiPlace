@@ -67,7 +67,7 @@ Inspired by Reddit's r/place. Users draw pixels on a shared canvas via Discord s
 | ---------- | ---------------------------------- |
 | Frontend   | React 19, TypeScript, Vite, PixiJS |
 | Compute    | GCP Cloud Functions (2nd gen)      |
-| API        | GCP API Gateway                    |
+| API        | GCP API Gateway (OpenAPI)          |
 | Messaging  | Google Pub/Sub                     |
 | Database   | Firestore (Native mode)            |
 | Storage    | Cloud Storage                      |

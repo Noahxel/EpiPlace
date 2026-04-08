@@ -48,8 +48,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(() => {
-    const authUrl = import.meta.env.VITE_AUTH_URL || "http://localhost:8080";
-    window.location.href = `${authUrl}/login`;
+    const gatewayUrl = (
+      import.meta.env.VITE_API_GATEWAY_URL || "http://localhost:8080"
+    ).replace(/\/+$/, "");
+    window.location.href = `${gatewayUrl}/auth/login`;
   }, []);
 
   const logout = useCallback(() => {

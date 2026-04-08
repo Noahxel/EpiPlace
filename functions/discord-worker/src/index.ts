@@ -4,6 +4,7 @@ import type { CloudEvent } from "@google-cloud/functions-framework";
 
 const db = new Firestore();
 const DISCORD_API_BASE = "https://discord.com/api/v10";
+const COOLDOWN_MS = 3_000;
 
 interface PubSubData {
   message: {
@@ -76,6 +77,24 @@ ff.cloudEvent("discordWorker", async (cloudEvent: CloudEvent<PubSubData>) => {
             "Usage: /draw x:<number> y:<number> color:<hex>",
           );
           return;
+        }
+
+        // Check cooldown before publishing
+        const now = Date.now();
+        const rateLimitRef = db.collection("rate_limits").doc(event.userId);
+        const rlDoc = await rateLimitRef.get();
+
+        if (rlDoc.exists) {
+          const elapsed = now - (rlDoc.data()!.lastPlaceTime as number);
+          if (elapsed < COOLDOWN_MS) {
+            const waitSec = Math.ceil((COOLDOWN_MS - elapsed) / 1000);
+            await editInteractionResponse(
+              applicationId,
+              interactionToken,
+              `⏳ Cooldown active! Wait ${waitSec}s before placing another pixel.`,
+            );
+            return;
+          }
         }
 
         // The actual pixel drawing is handled by pixel-worker via Pub/Sub

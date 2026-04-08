@@ -2,46 +2,35 @@ import { useEffect, useState, useRef } from "react";
 import { useAuth } from "../contexts/AuthContext";
 import type { Session } from "../types";
 
-const RATE_LIMIT_MAX = 20;
-const RATE_LIMIT_WINDOW_MS = 60_000;
-
 interface ToolbarProps {
   session: Session;
   hoveredPixel: { x: number; y: number } | null;
-  placeTimes: React.RefObject<number[]>;
+  lastPlaceTime: React.RefObject<number>;
+  cooldownMs: number;
 }
 
 export default function Toolbar({
   session,
   hoveredPixel,
-  placeTimes,
+  lastPlaceTime,
+  cooldownMs,
 }: ToolbarProps) {
   const { user, logout } = useAuth();
-  const [remaining, setRemaining] = useState(RATE_LIMIT_MAX);
-  const [resetIn, setResetIn] = useState(0);
+  const [cooldownLeft, setCooldownLeft] = useState(0);
   const tickRef = useRef<ReturnType<typeof setInterval>>(undefined);
 
-  // Recalculate remaining every second from placeTimes
+  // Recalculate cooldown every 100ms for smooth display
   useEffect(() => {
     const tick = () => {
       const now = Date.now();
-      const times = placeTimes.current.filter(
-        (t) => now - t < RATE_LIMIT_WINDOW_MS,
-      );
-      placeTimes.current = times;
-      const rem = Math.max(0, RATE_LIMIT_MAX - times.length);
-      setRemaining(rem);
-      if (rem === 0 && times.length > 0) {
-        const oldest = times[0];
-        setResetIn(Math.ceil((RATE_LIMIT_WINDOW_MS - (now - oldest)) / 1000));
-      } else {
-        setResetIn(0);
-      }
+      const elapsed = now - lastPlaceTime.current;
+      const left = Math.max(0, cooldownMs - elapsed);
+      setCooldownLeft(left);
     };
     tick();
-    tickRef.current = setInterval(tick, 1000);
+    tickRef.current = setInterval(tick, 100);
     return () => clearInterval(tickRef.current);
-  }, [placeTimes]);
+  }, [lastPlaceTime, cooldownMs]);
 
   return (
     <div
@@ -88,13 +77,18 @@ export default function Toolbar({
               padding: "2px 8px",
               borderRadius: 4,
               fontSize: 12,
-              background: remaining === 0 ? "#6a2d2d" : "#1a1a2e",
-              color: remaining === 0 ? "#ff6b6b" : "#aaa",
+              background: cooldownLeft > 0 ? "#6a2d2d" : "#1a1a2e",
+              color: cooldownLeft > 0 ? "#ff6b6b" : "#6bff6b",
             }}
-            title={`Rate limit: ${remaining}/${RATE_LIMIT_MAX} pixels`}
+            title={
+              cooldownLeft > 0
+                ? `Cooldown: ${(cooldownLeft / 1000).toFixed(1)}s`
+                : "Ready to place!"
+            }
           >
-            🎨 {remaining}/{RATE_LIMIT_MAX}
-            {resetIn > 0 && remaining === 0 && ` (${resetIn}s)`}
+            {cooldownLeft > 0
+              ? `⏳ ${(cooldownLeft / 1000).toFixed(1)}s`
+              : "🎨 Ready"}
           </span>
         )}
         {user && (

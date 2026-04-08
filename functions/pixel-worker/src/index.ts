@@ -1,10 +1,9 @@
 import * as ff from "@google-cloud/functions-framework";
-import { Firestore, FieldValue } from "@google-cloud/firestore";
+import { Firestore } from "@google-cloud/firestore";
 import type { CloudEvent } from "@google-cloud/functions-framework";
 
 const db = new Firestore();
-const RATE_LIMIT_MAX = 20;
-const RATE_LIMIT_WINDOW_MS = 60_000;
+const COOLDOWN_MS = 3_000;
 const CHUNK_SIZE = 64;
 
 interface PubSubData {
@@ -32,30 +31,24 @@ function getChunkId(x: number, y: number): string {
   return `chunk_${chunkX}_${chunkY}`;
 }
 
-async function checkRateLimit(userId: string): Promise<boolean> {
+async function checkCooldown(userId: string): Promise<boolean> {
   const now = Date.now();
-  const windowStart = now - RATE_LIMIT_WINDOW_MS;
-
   const rateLimitRef = db.collection("rate_limits").doc(userId);
   const doc = await rateLimitRef.get();
 
   if (!doc.exists) {
-    await rateLimitRef.set({ count: 1, windowStart: now });
+    await rateLimitRef.set({ lastPlaceTime: now });
     return true;
   }
 
   const data = doc.data()!;
-  if (data.windowStart < windowStart) {
-    // Window expired, reset
-    await rateLimitRef.set({ count: 1, windowStart: now });
-    return true;
-  }
+  const elapsed = now - (data.lastPlaceTime as number);
 
-  if (data.count >= RATE_LIMIT_MAX) {
+  if (elapsed < COOLDOWN_MS) {
     return false;
   }
 
-  await rateLimitRef.update({ count: FieldValue.increment(1) });
+  await rateLimitRef.update({ lastPlaceTime: now });
   return true;
 }
 
@@ -99,10 +92,10 @@ ff.cloudEvent("pixelWorker", async (cloudEvent: CloudEvent<PubSubData>) => {
     return;
   }
 
-  // Check rate limit
-  const allowed = await checkRateLimit(event.userId);
+  // Check cooldown
+  const allowed = await checkCooldown(event.userId);
   if (!allowed) {
-    console.log(`Rate limit exceeded for user ${event.userId}`);
+    console.log(`Cooldown active for user ${event.userId}`);
     return;
   }
 

@@ -1,8 +1,11 @@
 import * as ff from "@google-cloud/functions-framework";
+import { Firestore } from "@google-cloud/firestore";
 import { PubSub } from "@google-cloud/pubsub";
 
+const db = new Firestore();
 const pubsub = new PubSub();
 const TOPIC_NAME = process.env.PUBSUB_TOPIC || "web-events";
+const COOLDOWN_MS = 3_000;
 
 ff.http("webProxy", async (req, res) => {
   // CORS headers
@@ -21,7 +24,9 @@ ff.http("webProxy", async (req, res) => {
   }
 
   // Extract and validate auth token
-  const authHeader = req.headers.authorization;
+  // API Gateway replaces Authorization with its own JWT; original is in X-Forwarded-Authorization
+  const authHeader = (req.headers["x-forwarded-authorization"] ||
+    req.headers.authorization) as string | undefined;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     res
       .status(401)
@@ -31,25 +36,55 @@ ff.http("webProxy", async (req, res) => {
 
   const token = authHeader.substring(7);
 
-  // TODO: Validate token against stored sessions/Discord OAuth
-  // For now, decode the user info from the request body
-  const { type, userId, username, data } = req.body;
+  // Validate token against Firestore session
+  const sessionDoc = await db.collection("user_sessions").doc(token).get();
+  if (!sessionDoc.exists) {
+    res.status(401).json({ success: false, error: "Invalid session" });
+    return;
+  }
 
-  if (!type || !userId) {
+  const session = sessionDoc.data()!;
+  if (new Date(session.expiresAt) < new Date()) {
+    res.status(401).json({ success: false, error: "Session expired" });
+    return;
+  }
+
+  // Use trusted session data, not user-supplied body values
+  const { type, data } = req.body;
+
+  if (!type) {
     res
       .status(400)
-      .json({ success: false, error: "Missing required fields: type, userId" });
+      .json({ success: false, error: "Missing required field: type" });
     return;
+  }
+
+  // Check cooldown before publishing (early rejection with feedback)
+  if (type === "PIXEL_DRAW") {
+    const now = Date.now();
+    const rateLimitRef = db.collection("rate_limits").doc(session.userId);
+    const rlDoc = await rateLimitRef.get();
+
+    if (rlDoc.exists) {
+      const elapsed = now - (rlDoc.data()!.lastPlaceTime as number);
+      if (elapsed < COOLDOWN_MS) {
+        const waitSec = Math.ceil((COOLDOWN_MS - elapsed) / 1000);
+        res.status(429).json({
+          success: false,
+          error: `Cooldown active. Wait ${waitSec}s`,
+        });
+        return;
+      }
+    }
   }
 
   const event = {
     type,
     source: "web" as const,
-    userId,
-    username: username || "web-user",
+    userId: session.userId,
+    username: session.username,
     timestamp: new Date().toISOString(),
     data: data || {},
-    authToken: token,
   };
 
   // Publish to Pub/Sub

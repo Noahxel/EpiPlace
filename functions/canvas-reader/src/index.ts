@@ -43,8 +43,7 @@ ff.http("canvasReader", async (req, res) => {
         return;
       }
 
-      const RATE_LIMIT_MAX = 20;
-      const RATE_LIMIT_WINDOW_MS = 60_000;
+      const COOLDOWN_MS = 3_000;
       const now = Date.now();
 
       const rateLimitRef = db.collection("rate_limits").doc(userId);
@@ -53,30 +52,18 @@ ff.http("canvasReader", async (req, res) => {
       if (!doc.exists) {
         res.status(200).json({
           success: true,
-          data: { remaining: RATE_LIMIT_MAX, resetIn: 0, max: RATE_LIMIT_MAX },
+          data: { cooldownMs: COOLDOWN_MS, remainingMs: 0 },
         });
         return;
       }
 
       const data = doc.data()!;
-      const windowStart = data.windowStart as number;
-      const elapsed = now - windowStart;
-
-      if (elapsed >= RATE_LIMIT_WINDOW_MS) {
-        res.status(200).json({
-          success: true,
-          data: { remaining: RATE_LIMIT_MAX, resetIn: 0, max: RATE_LIMIT_MAX },
-        });
-        return;
-      }
-
-      const count = (data.count as number) || 0;
-      const remaining = Math.max(0, RATE_LIMIT_MAX - count);
-      const resetIn = Math.ceil((RATE_LIMIT_WINDOW_MS - elapsed) / 1000);
+      const elapsed = now - (data.lastPlaceTime as number);
+      const remainingMs = Math.max(0, COOLDOWN_MS - elapsed);
 
       res.status(200).json({
         success: true,
-        data: { remaining, resetIn, max: RATE_LIMIT_MAX },
+        data: { cooldownMs: COOLDOWN_MS, remainingMs },
       });
       return;
     }
@@ -100,9 +87,9 @@ ff.http("canvasReader", async (req, res) => {
       const localY = ((y % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
 
       const chunkDoc = await db.collection("chunks").doc(chunkId).get();
-      const pixel = chunkDoc.exists
-        ? chunkDoc.data()?.pixels?.[`${localX}_${localY}`]
-        : null;
+      const raw = chunkDoc.data() || {};
+      const pixelKey = `pixels.${localX}_${localY}`;
+      const pixel = raw[pixelKey] || null;
 
       res.status(200).json({ success: true, data: pixel || null });
       return;
@@ -125,7 +112,14 @@ ff.http("canvasReader", async (req, res) => {
 
       docs.forEach((doc) => {
         if (doc.exists) {
-          chunks[doc.id] = doc.data()?.pixels || {};
+          const raw = doc.data()!;
+          const pixels: Record<string, unknown> = {};
+          for (const [key, value] of Object.entries(raw)) {
+            if (key.startsWith("pixels.")) {
+              pixels[key.substring(7)] = value;
+            }
+          }
+          chunks[doc.id] = pixels;
         }
       });
 
@@ -138,7 +132,16 @@ ff.http("canvasReader", async (req, res) => {
     const allPixels: Record<string, unknown> = {};
 
     chunksSnapshot.forEach((doc) => {
-      allPixels[doc.id] = doc.data()?.pixels || {};
+      const raw = doc.data();
+      // Pixels stored as flat "pixels.X_Y" field-path keys
+      // Extract into a nested map for the frontend
+      const pixels: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(raw)) {
+        if (key.startsWith("pixels.")) {
+          pixels[key.substring(7)] = value;
+        }
+      }
+      allPixels[doc.id] = pixels;
     });
 
     res.status(200).json({ success: true, data: allPixels });

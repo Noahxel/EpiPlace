@@ -31,9 +31,8 @@ export interface Session {
 }
 
 export interface RateLimitInfo {
-  remaining: number;
-  resetIn: number;
-  max: number;
+  cooldownMs: number;
+  remainingMs: number;
 }
 
 export interface ApiResponse<T = unknown> {

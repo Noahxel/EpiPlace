@@ -5,6 +5,10 @@ terraform {
       source  = "hashicorp/google"
       version = "~> 5.0"
     }
+    google-beta = {
+      source  = "hashicorp/google-beta"
+      version = "~> 5.0"
+    }
     archive = {
       source  = "hashicorp/archive"
       version = "~> 2.0"
@@ -17,6 +21,11 @@ terraform {
 }
 
 provider "google" {
+  project = var.project_id
+  region  = var.region
+}
+
+provider "google-beta" {
   project = var.project_id
   region  = var.region
 }
@@ -163,6 +172,13 @@ resource "google_pubsub_topic_iam_member" "web_proxy_publish_pixel" {
   member = "serviceAccount:${google_service_account.web_proxy_sa.email}"
 }
 
+# Web proxy: can read Firestore to validate session tokens
+resource "google_project_iam_member" "web_proxy_firestore" {
+  project = var.project_id
+  role    = "roles/datastore.viewer"
+  member  = "serviceAccount:${google_service_account.web_proxy_sa.email}"
+}
+
 # Pixel worker: can read/write Firestore
 resource "google_project_iam_member" "pixel_worker_firestore" {
   project = var.project_id
@@ -263,6 +279,21 @@ resource "google_project_service" "pubsub" {
   disable_on_destroy = false
 }
 
+resource "google_project_service" "apigateway" {
+  service            = "apigateway.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_project_service" "servicecontrol" {
+  service            = "servicecontrol.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_project_service" "servicemanagement" {
+  service            = "servicemanagement.googleapis.com"
+  disable_on_destroy = false
+}
+
 # Wait for APIs to fully propagate before deploying functions
 resource "time_sleep" "wait_for_apis" {
   create_duration = "60s"
@@ -273,6 +304,9 @@ resource "time_sleep" "wait_for_apis" {
     google_project_service.artifactregistry,
     google_project_service.eventarc,
     google_project_service.pubsub,
+    google_project_service.apigateway,
+    google_project_service.servicecontrol,
+    google_project_service.servicemanagement,
   ]
 }
 
@@ -652,34 +686,98 @@ resource "google_cloudfunctions2_function" "snapshot_worker" {
   }
 }
 
-# ─── Public Access for HTTP Functions ────────────────────────────────────────
+# ─── API Gateway ─────────────────────────────────────────────────────────────
 
-resource "google_cloud_run_v2_service_iam_member" "discord_proxy_public" {
+# Dedicated service account for API Gateway to invoke Cloud Run backends
+resource "google_service_account" "api_gateway_sa" {
+  account_id   = "api-gateway-sa"
+  display_name = "API Gateway Service Account"
+}
+
+# Grant Gateway SA permission to invoke each HTTP Cloud Function
+resource "google_cloud_run_v2_service_iam_member" "gw_invoke_discord_proxy" {
   name     = google_cloudfunctions2_function.discord_proxy.name
   location = var.region
   role     = "roles/run.invoker"
-  member   = "allUsers"
+  member   = "serviceAccount:${google_service_account.api_gateway_sa.email}"
 }
 
-resource "google_cloud_run_v2_service_iam_member" "web_proxy_public" {
+resource "google_cloud_run_v2_service_iam_member" "gw_invoke_web_proxy" {
   name     = google_cloudfunctions2_function.web_proxy.name
   location = var.region
   role     = "roles/run.invoker"
-  member   = "allUsers"
+  member   = "serviceAccount:${google_service_account.api_gateway_sa.email}"
 }
 
-resource "google_cloud_run_v2_service_iam_member" "canvas_reader_public" {
+resource "google_cloud_run_v2_service_iam_member" "gw_invoke_canvas_reader" {
   name     = google_cloudfunctions2_function.canvas_reader.name
   location = var.region
   role     = "roles/run.invoker"
-  member   = "allUsers"
+  member   = "serviceAccount:${google_service_account.api_gateway_sa.email}"
 }
 
-resource "google_cloud_run_v2_service_iam_member" "auth_handler_public" {
+resource "google_cloud_run_v2_service_iam_member" "gw_invoke_auth_handler" {
   name     = google_cloudfunctions2_function.auth_handler.name
   location = var.region
   role     = "roles/run.invoker"
-  member   = "allUsers"
+  member   = "serviceAccount:${google_service_account.api_gateway_sa.email}"
+}
+
+# Render the OpenAPI spec with actual function URLs
+locals {
+  openapi_spec = templatefile("${path.module}/openapi.yaml.tpl", {
+    discord_proxy_url = google_cloudfunctions2_function.discord_proxy.service_config[0].uri
+    web_proxy_url     = google_cloudfunctions2_function.web_proxy.service_config[0].uri
+    canvas_reader_url = google_cloudfunctions2_function.canvas_reader.service_config[0].uri
+    auth_handler_url  = google_cloudfunctions2_function.auth_handler.service_config[0].uri
+  })
+}
+
+# API definition
+resource "google_api_gateway_api" "epiplace" {
+  provider = google-beta
+  api_id   = "epiplace-api"
+
+  depends_on = [time_sleep.wait_for_apis]
+}
+
+# API config (OpenAPI spec + service account)
+resource "google_api_gateway_api_config" "epiplace" {
+  provider      = google-beta
+  api           = google_api_gateway_api.epiplace.api_id
+  api_config_id = "epiplace-config-${substr(md5(local.openapi_spec), 0, 8)}"
+
+  openapi_documents {
+    document {
+      path     = "openapi.yaml"
+      contents = base64encode(local.openapi_spec)
+    }
+  }
+
+  gateway_config {
+    backend_config {
+      google_service_account = google_service_account.api_gateway_sa.email
+    }
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+# API Gateway instance
+resource "google_api_gateway_gateway" "epiplace" {
+  provider   = google-beta
+  gateway_id = "epiplace-gateway"
+  region     = var.region
+  api_config = google_api_gateway_api_config.epiplace.id
+
+  depends_on = [
+    google_cloud_run_v2_service_iam_member.gw_invoke_discord_proxy,
+    google_cloud_run_v2_service_iam_member.gw_invoke_web_proxy,
+    google_cloud_run_v2_service_iam_member.gw_invoke_canvas_reader,
+    google_cloud_run_v2_service_iam_member.gw_invoke_auth_handler,
+  ]
 }
 
 # ─── Outputs ─────────────────────────────────────────────────────────────────
@@ -697,7 +795,13 @@ output "snapshot_bucket" {
   value = google_storage_bucket.snapshots.name
 }
 
+output "api_gateway_url" {
+  description = "Public API Gateway URL — use this for all frontend/Discord requests"
+  value       = "https://${google_api_gateway_gateway.epiplace.default_hostname}"
+}
+
 output "function_urls" {
+  description = "Internal Cloud Function URLs (not publicly accessible)"
   value = {
     discord_proxy = google_cloudfunctions2_function.discord_proxy.service_config[0].uri
     web_proxy     = google_cloudfunctions2_function.web_proxy.service_config[0].uri
