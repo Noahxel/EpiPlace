@@ -60,6 +60,7 @@ ff.http("discordProxy", async (req, res) => {
       source: "discord",
       userId,
       username,
+      memberPermissions: interaction.member?.permissions ?? null,
       timestamp: new Date().toISOString(),
       data: {
         commandName: interaction.data.name,

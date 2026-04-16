@@ -12,11 +12,15 @@ interface PubSubData {
   };
 }
 
+// Discord permission bit for ADMINISTRATOR
+const PERMISSION_ADMINISTRATOR = BigInt("8");
+
 interface DiscordEvent {
   type: string;
   source: string;
   userId: string;
   username: string;
+  memberPermissions: string | null;
   timestamp: string;
   data: {
     commandName: string;
@@ -26,6 +30,16 @@ interface DiscordEvent {
   };
   interactionToken: string;
   applicationId: string;
+}
+
+function isAdmin(memberPermissions: string | null): boolean {
+  if (!memberPermissions) return false;
+  try {
+    const bits = BigInt(memberPermissions);
+    return (bits & PERMISSION_ADMINISTRATOR) === PERMISSION_ADMINISTRATOR;
+  } catch {
+    return false;
+  }
 }
 
 async function editInteractionResponse(
@@ -126,17 +140,38 @@ ff.cloudEvent("discordWorker", async (cloudEvent: CloudEvent<PubSubData>) => {
       }
 
       case "canvas": {
+        const sessionRef = db.collection("sessions").doc("current");
+        const sessionSnap = await sessionRef.get();
+        const status = sessionSnap.exists
+          ? (sessionSnap.data()!.status as string)
+          : "not started";
+
+        const chunksSnap = await db.collection("chunks").get();
+        let pixelCount = 0;
+        chunksSnap.forEach((doc) => {
+          const pixels = doc.data().pixels || {};
+          pixelCount += Object.keys(pixels).length;
+        });
+
         await editInteractionResponse(
           applicationId,
           interactionToken,
-          "Use /snapshot to get a picture of the canvas!",
+          `**Canvas status**: ${status}\n**Pixels placed**: ${pixelCount}\nUse \`/snapshot\` to get a picture!`,
         );
         break;
       }
 
       case "session": {
+        if (!isAdmin(event.memberPermissions)) {
+          await editInteractionResponse(
+            applicationId,
+            interactionToken,
+            "You need the **Administrator** permission to manage the canvas session.",
+          );
+          return;
+        }
+
         const action = getOptionValue(options, "action") as string;
-        // TODO: Check admin permissions
         const sessionRef = db.collection("sessions").doc("current");
 
         switch (action) {

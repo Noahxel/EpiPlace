@@ -36,10 +36,6 @@ resource "google_pubsub_topic" "discord_events" {
   name = "discord-events"
 }
 
-resource "google_pubsub_topic" "web_events" {
-  name = "web-events"
-}
-
 resource "google_pubsub_topic" "pixel_events" {
   name = "pixel-events"
 }
@@ -158,14 +154,7 @@ resource "google_pubsub_topic_iam_member" "discord_proxy_publish" {
   member = "serviceAccount:${google_service_account.discord_proxy_sa.email}"
 }
 
-# Web proxy: can publish to web-events topic
-resource "google_pubsub_topic_iam_member" "web_proxy_publish" {
-  topic  = google_pubsub_topic.web_events.name
-  role   = "roles/pubsub.publisher"
-  member = "serviceAccount:${google_service_account.web_proxy_sa.email}"
-}
-
-# Web proxy: can also publish to pixel-events topic (for PIXEL_DRAW events)
+# Web proxy: can publish to pixel-events topic
 resource "google_pubsub_topic_iam_member" "web_proxy_publish_pixel" {
   topic  = google_pubsub_topic.pixel_events.name
   role   = "roles/pubsub.publisher"
@@ -555,7 +544,7 @@ resource "google_cloudfunctions2_function" "auth_handler" {
     environment_variables = {
       DISCORD_CLIENT_ID = var.discord_client_id
       FRONTEND_URL      = var.frontend_url
-      REDIRECT_URI      = "${var.frontend_url}callback"
+      REDIRECT_URI      = "${trimsuffix(var.frontend_url, "/")}/callback"
     }
     secret_environment_variables {
       key        = "DISCORD_CLIENT_SECRET"
@@ -785,7 +774,6 @@ resource "google_api_gateway_gateway" "epiplace" {
 output "pubsub_topics" {
   value = {
     discord_events  = google_pubsub_topic.discord_events.name
-    web_events      = google_pubsub_topic.web_events.name
     pixel_events    = google_pubsub_topic.pixel_events.name
     snapshot_events = google_pubsub_topic.snapshot_events.name
   }

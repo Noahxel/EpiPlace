@@ -34,22 +34,18 @@ function getChunkId(x: number, y: number): string {
 async function checkCooldown(userId: string): Promise<boolean> {
   const now = Date.now();
   const rateLimitRef = db.collection("rate_limits").doc(userId);
-  const doc = await rateLimitRef.get();
 
-  if (!doc.exists) {
-    await rateLimitRef.set({ lastPlaceTime: now });
+  return db.runTransaction(async (t) => {
+    const doc = await t.get(rateLimitRef);
+
+    if (doc.exists) {
+      const elapsed = now - (doc.data()!.lastPlaceTime as number);
+      if (elapsed < COOLDOWN_MS) return false;
+    }
+
+    t.set(rateLimitRef, { lastPlaceTime: now }, { merge: true });
     return true;
-  }
-
-  const data = doc.data()!;
-  const elapsed = now - (data.lastPlaceTime as number);
-
-  if (elapsed < COOLDOWN_MS) {
-    return false;
-  }
-
-  await rateLimitRef.update({ lastPlaceTime: now });
-  return true;
+  });
 }
 
 ff.cloudEvent("pixelWorker", async (cloudEvent: CloudEvent<PubSubData>) => {
