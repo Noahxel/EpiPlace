@@ -86,11 +86,14 @@ ff.cloudEvent("pixelWorker", async (cloudEvent: CloudEvent<PubSubData>) => {
     return;
   }
 
-  // Check cooldown
-  const allowed = await checkCooldown(event.userId);
-  if (!allowed) {
-    console.log(`Cooldown active for user ${event.userId}`);
-    return;
+  // discord-worker already claimed the slot for /draw; only enforce here
+  // for other sources (e.g. web) to avoid double-claim rejection.
+  if (event.source !== "discord") {
+    const allowed = await checkCooldown(event.userId);
+    if (!allowed) {
+      console.log(`Cooldown active for user ${event.userId}`);
+      return;
+    }
   }
 
   // Write pixel to Firestore (chunked storage for infinite canvas)

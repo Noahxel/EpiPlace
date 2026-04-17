@@ -1,5 +1,5 @@
 import * as ff from "@google-cloud/functions-framework";
-import { Firestore } from "@google-cloud/firestore";
+import { Firestore, Transaction } from "@google-cloud/firestore";
 import type { CloudEvent } from "@google-cloud/functions-framework";
 
 const db = new Firestore();
@@ -128,26 +128,33 @@ ff.cloudEvent("discordWorker", async (cloudEvent: CloudEvent<PubSubData>) => {
           return;
         }
 
-        // Check cooldown before publishing
+        // Atomic cooldown claim: transactionally reserve the slot so that
+        // concurrent /draw invocations for the same user can't all pass.
         const now = Date.now();
         const rateLimitRef = db.collection("rate_limits").doc(event.userId);
-        const rlDoc = await rateLimitRef.get();
-
-        if (rlDoc.exists) {
-          const elapsed = now - (rlDoc.data()!.lastPlaceTime as number);
-          if (elapsed < COOLDOWN_MS) {
-            const waitSec = Math.ceil((COOLDOWN_MS - elapsed) / 1000);
-            await editInteractionResponse(
-              applicationId,
-              interactionToken,
-              `⏳ Cooldown active! Wait ${waitSec}s before placing another pixel.`,
-            );
-            return;
+        const claim = await db.runTransaction(async (tx: Transaction) => {
+          const doc = await tx.get(rateLimitRef);
+          if (doc.exists) {
+            const last = doc.data()!.lastPlaceTime as number;
+            const elapsed = now - last;
+            if (elapsed < COOLDOWN_MS) {
+              return { allowed: false as const, waitMs: COOLDOWN_MS - elapsed };
+            }
           }
+          tx.set(rateLimitRef, { lastPlaceTime: now });
+          return { allowed: true as const, waitMs: 0 };
+        });
+
+        if (!claim.allowed) {
+          const waitSec = Math.ceil(claim.waitMs / 1000);
+          await editInteractionResponse(
+            applicationId,
+            interactionToken,
+            `⏳ Cooldown active! Wait ${waitSec}s before placing another pixel.`,
+          );
+          return;
         }
 
-        // The actual pixel drawing is handled by pixel-worker via Pub/Sub
-        // This worker just publishes a PIXEL_DRAW event and confirms
         const { PubSub } = await import("@google-cloud/pubsub");
         const pubsub = new PubSub();
         const topic = pubsub.topic(process.env.PIXEL_TOPIC || "pixel-events");
