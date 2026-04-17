@@ -1,11 +1,25 @@
 import * as ff from "@google-cloud/functions-framework";
 import { Firestore } from "@google-cloud/firestore";
+import type { Request } from "@google-cloud/functions-framework";
 
 const db = new Firestore();
 const CHUNK_SIZE = 64;
 
+async function validateSession(
+  req: Request,
+): Promise<{ userId: string; username: string } | null> {
+  const authHeader = (req.headers["x-forwarded-authorization"] ||
+    req.headers.authorization) as string | undefined;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
+  const token = authHeader.substring(7);
+  const sessionDoc = await db.collection("user_sessions").doc(token).get();
+  if (!sessionDoc.exists) return null;
+  const session = sessionDoc.data()!;
+  if (new Date(session.expiresAt) < new Date()) return null;
+  return { userId: session.userId, username: session.username };
+}
+
 ff.http("canvasReader", async (req, res) => {
-  // CORS
   res.set("Access-Control-Allow-Origin", "*");
   res.set("Access-Control-Allow-Methods", "GET, OPTIONS");
   res.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
@@ -17,6 +31,12 @@ ff.http("canvasReader", async (req, res) => {
 
   if (req.method !== "GET") {
     res.status(405).json({ success: false, error: "Method Not Allowed" });
+    return;
+  }
+
+  const session = await validateSession(req);
+  if (!session) {
+    res.status(401).json({ success: false, error: "Unauthorized" });
     return;
   }
 
@@ -33,20 +53,12 @@ ff.http("canvasReader", async (req, res) => {
       return;
     }
 
-    // GET /ratelimit?userId=X - Get rate limit status for a user
+    // GET /ratelimit - Get rate limit status for authenticated user
     if (path === "/ratelimit") {
-      const userId = req.query.userId as string;
-      if (!userId) {
-        res
-          .status(400)
-          .json({ success: false, error: "Missing userId parameter" });
-        return;
-      }
-
       const COOLDOWN_MS = 3_000;
       const now = Date.now();
 
-      const rateLimitRef = db.collection("rate_limits").doc(userId);
+      const rateLimitRef = db.collection("rate_limits").doc(session.userId);
       const doc = await rateLimitRef.get();
 
       if (!doc.exists) {
@@ -88,10 +100,9 @@ ff.http("canvasReader", async (req, res) => {
 
       const chunkDoc = await db.collection("chunks").doc(chunkId).get();
       const raw = chunkDoc.data() || {};
-      const pixelKey = `pixels.${localX}_${localY}`;
-      const pixel = raw[pixelKey] || null;
+      const pixel = raw[`pixels.${localX}_${localY}`] || null;
 
-      res.status(200).json({ success: true, data: pixel || null });
+      res.status(200).json({ success: true, data: pixel });
       return;
     }
 
@@ -106,7 +117,6 @@ ff.http("canvasReader", async (req, res) => {
       }
 
       const chunks: Record<string, unknown> = {};
-      // Batch read
       const refs = ids.map((id) => db.collection("chunks").doc(id));
       const docs = await db.getAll(...refs);
 
@@ -127,14 +137,50 @@ ff.http("canvasReader", async (req, res) => {
       return;
     }
 
-    // GET / - Get all chunks (for initial canvas load)
+    // GET /changes?since=ISO8601 - Get chunks modified since timestamp (incremental updates)
+    if (path === "/changes") {
+      const since = req.query.since as string;
+      if (!since) {
+        res
+          .status(400)
+          .json({ success: false, error: "Missing 'since' parameter" });
+        return;
+      }
+      const sinceDate = new Date(since);
+      if (isNaN(sinceDate.getTime())) {
+        res
+          .status(400)
+          .json({ success: false, error: "Invalid 'since' timestamp" });
+        return;
+      }
+
+      const snapshot = await db
+        .collection("chunks")
+        .where("lastModified", ">", sinceDate)
+        .get();
+
+      const changedChunks: Record<string, unknown> = {};
+      snapshot.forEach((doc) => {
+        const raw = doc.data();
+        const pixels: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(raw)) {
+          if (key.startsWith("pixels.")) {
+            pixels[key.substring(7)] = value;
+          }
+        }
+        changedChunks[doc.id] = pixels;
+      });
+
+      res.status(200).json({ success: true, data: changedChunks });
+      return;
+    }
+
+    // GET / - Get all chunks (initial canvas load)
     const chunksSnapshot = await db.collection("chunks").get();
     const allPixels: Record<string, unknown> = {};
 
     chunksSnapshot.forEach((doc) => {
       const raw = doc.data();
-      // Pixels stored as flat "pixels.X_Y" field-path keys
-      // Extract into a nested map for the frontend
       const pixels: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(raw)) {
         if (key.startsWith("pixels.")) {

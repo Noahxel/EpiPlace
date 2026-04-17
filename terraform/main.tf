@@ -797,3 +797,223 @@ output "function_urls" {
     auth_handler  = google_cloudfunctions2_function.auth_handler.service_config[0].uri
   }
 }
+
+# ─── Enable Monitoring & Trace APIs ──────────────────────────────────────────
+
+resource "google_project_service" "monitoring" {
+  service            = "monitoring.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_project_service" "cloudtrace" {
+  service            = "cloudtrace.googleapis.com"
+  disable_on_destroy = false
+}
+
+# ─── Cloud Trace IAM (HTTP functions emit traces automatically) ───────────────
+
+resource "google_project_iam_member" "discord_proxy_trace" {
+  project = var.project_id
+  role    = "roles/cloudtrace.agent"
+  member  = "serviceAccount:${google_service_account.discord_proxy_sa.email}"
+}
+
+resource "google_project_iam_member" "web_proxy_trace" {
+  project = var.project_id
+  role    = "roles/cloudtrace.agent"
+  member  = "serviceAccount:${google_service_account.web_proxy_sa.email}"
+}
+
+resource "google_project_iam_member" "canvas_reader_trace" {
+  project = var.project_id
+  role    = "roles/cloudtrace.agent"
+  member  = "serviceAccount:${google_service_account.canvas_reader_sa.email}"
+}
+
+resource "google_project_iam_member" "auth_handler_trace" {
+  project = var.project_id
+  role    = "roles/cloudtrace.agent"
+  member  = "serviceAccount:${google_service_account.auth_handler_sa.email}"
+}
+
+# ─── Monitoring Notification Channel ────────────────────────────────────────
+
+resource "google_monitoring_notification_channel" "email" {
+  count        = var.alert_email != "" ? 1 : 0
+  display_name = "EpiPlace Alerts"
+  type         = "email"
+  labels = {
+    email_address = var.alert_email
+  }
+  depends_on = [google_project_service.monitoring]
+}
+
+# ─── Alert Policies ──────────────────────────────────────────────────────────
+
+resource "google_monitoring_alert_policy" "function_5xx_errors" {
+  display_name = "EpiPlace: Function 5xx Error Rate"
+  combiner     = "OR"
+
+  conditions {
+    display_name = "Cloud Run 5xx responses > 5/min"
+    condition_threshold {
+      filter          = "resource.type = \"cloud_run_revision\" AND metric.type = \"run.googleapis.com/request_count\" AND metric.labels.response_code_class = \"5xx\""
+      duration        = "60s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 5
+      aggregations {
+        alignment_period     = "60s"
+        per_series_aligner   = "ALIGN_RATE"
+        cross_series_reducer = "REDUCE_SUM"
+        group_by_fields      = ["resource.label.service_name"]
+      }
+    }
+  }
+
+  notification_channels = var.alert_email != "" ? [google_monitoring_notification_channel.email[0].id] : []
+  depends_on            = [google_project_service.monitoring]
+}
+
+resource "google_monitoring_alert_policy" "pubsub_message_age" {
+  display_name = "EpiPlace: Pub/Sub Processing Delay"
+  combiner     = "OR"
+
+  conditions {
+    display_name = "Oldest unacked Pub/Sub message > 30s"
+    condition_threshold {
+      filter          = "resource.type = \"pubsub_subscription\" AND metric.type = \"pubsub.googleapis.com/subscription/oldest_unacked_message_age\""
+      duration        = "60s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 30
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_MAX"
+      }
+    }
+  }
+
+  notification_channels = var.alert_email != "" ? [google_monitoring_notification_channel.email[0].id] : []
+  depends_on            = [google_project_service.monitoring]
+}
+
+# ─── Monitoring Dashboard ────────────────────────────────────────────────────
+
+resource "google_monitoring_dashboard" "epiplace" {
+  dashboard_json = jsonencode({
+    displayName = "EpiPlace Overview"
+    mosaicLayout = {
+      columns = 12
+      tiles = [
+        {
+          xPos   = 0
+          yPos   = 0
+          width  = 6
+          height = 4
+          widget = {
+            title = "Request Rate by Function"
+            xyChart = {
+              dataSets = [{
+                timeSeriesQuery = {
+                  timeSeriesFilter = {
+                    filter = "resource.type=\"cloud_run_revision\" metric.type=\"run.googleapis.com/request_count\""
+                    aggregation = {
+                      alignmentPeriod    = "60s"
+                      perSeriesAligner   = "ALIGN_RATE"
+                      crossSeriesReducer = "REDUCE_SUM"
+                      groupByFields      = ["resource.label.service_name"]
+                    }
+                  }
+                }
+                plotType           = "LINE"
+                minAlignmentPeriod = "60s"
+              }]
+              yAxis = { label = "req/s", scale = "LINEAR" }
+            }
+          }
+        },
+        {
+          xPos   = 6
+          yPos   = 0
+          width  = 6
+          height = 4
+          widget = {
+            title = "5xx Error Rate by Function"
+            xyChart = {
+              dataSets = [{
+                timeSeriesQuery = {
+                  timeSeriesFilter = {
+                    filter = "resource.type=\"cloud_run_revision\" metric.type=\"run.googleapis.com/request_count\" metric.labels.response_code_class=\"5xx\""
+                    aggregation = {
+                      alignmentPeriod    = "60s"
+                      perSeriesAligner   = "ALIGN_RATE"
+                      crossSeriesReducer = "REDUCE_SUM"
+                      groupByFields      = ["resource.label.service_name"]
+                    }
+                  }
+                }
+                plotType           = "LINE"
+                minAlignmentPeriod = "60s"
+              }]
+              yAxis = { label = "errors/s", scale = "LINEAR" }
+            }
+          }
+        },
+        {
+          xPos   = 0
+          yPos   = 4
+          width  = 6
+          height = 4
+          widget = {
+            title = "Request Latency p99 (ms)"
+            xyChart = {
+              dataSets = [{
+                timeSeriesQuery = {
+                  timeSeriesFilter = {
+                    filter = "resource.type=\"cloud_run_revision\" metric.type=\"run.googleapis.com/request_latencies\""
+                    aggregation = {
+                      alignmentPeriod    = "60s"
+                      perSeriesAligner   = "ALIGN_PERCENTILE_99"
+                      crossSeriesReducer = "REDUCE_MEAN"
+                      groupByFields      = ["resource.label.service_name"]
+                    }
+                  }
+                }
+                plotType           = "LINE"
+                minAlignmentPeriod = "60s"
+              }]
+              yAxis = { label = "ms", scale = "LINEAR" }
+            }
+          }
+        },
+        {
+          xPos   = 6
+          yPos   = 4
+          width  = 6
+          height = 4
+          widget = {
+            title = "Pub/Sub Undelivered Messages"
+            xyChart = {
+              dataSets = [{
+                timeSeriesQuery = {
+                  timeSeriesFilter = {
+                    filter = "resource.type=\"pubsub_subscription\" metric.type=\"pubsub.googleapis.com/subscription/num_undelivered_messages\""
+                    aggregation = {
+                      alignmentPeriod    = "60s"
+                      perSeriesAligner   = "ALIGN_MEAN"
+                      crossSeriesReducer = "REDUCE_SUM"
+                      groupByFields      = ["resource.label.subscription_id"]
+                    }
+                  }
+                }
+                plotType           = "LINE"
+                minAlignmentPeriod = "60s"
+              }]
+              yAxis = { label = "messages", scale = "LINEAR" }
+            }
+          }
+        }
+      ]
+    }
+  })
+  depends_on = [google_project_service.monitoring]
+}

@@ -157,6 +157,29 @@ paths:
         "204":
           description: CORS preflight
 
+  /canvas/changes:
+    get:
+      operationId: canvasGetChanges
+      summary: Get canvas chunks modified since a given timestamp
+      x-google-backend:
+        address: ${canvas_reader_url}/changes
+      parameters:
+        - name: since
+          in: query
+          type: string
+          required: true
+      responses:
+        "200":
+          description: OK
+    options:
+      operationId: canvasGetChangesCors
+      summary: CORS preflight for canvas changes
+      x-google-backend:
+        address: ${canvas_reader_url}/changes
+      responses:
+        "204":
+          description: CORS preflight
+
   /canvas/ratelimit:
     get:
       operationId: canvasGetRateLimit

@@ -37,3 +37,9 @@ variable "frontend_url" {
   type        = string
   default     = "https://epiplace.web.app"
 }
+
+variable "alert_email" {
+  description = "Email address for Cloud Monitoring alert notifications"
+  type        = string
+  default     = ""
+}

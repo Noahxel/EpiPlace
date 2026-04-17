@@ -12,6 +12,24 @@ const API_GATEWAY_URL = (
   import.meta.env.VITE_API_GATEWAY_URL || "http://localhost:8080"
 ).replace(/\/+$/, "");
 
+// Last Date header received from the API Gateway — authoritative server time.
+// Used to anchor incremental canvas polls without relying on the client clock.
+let lastServerResponseTime = 0;
+
+function syncServerTime(res: Response): void {
+  const dateHeader = res.headers.get("date");
+  if (dateHeader) {
+    const t = new Date(dateHeader).getTime();
+    if (t > 0) lastServerResponseTime = t;
+  }
+}
+
+/** Returns a server-aligned ISO timestamp offset by `offsetMs` (default -2000). */
+export function serverAgo(offsetMs = -2000): string {
+  const base = lastServerResponseTime > 0 ? lastServerResponseTime : Date.now();
+  return new Date(base + offsetMs).toISOString();
+}
+
 // Derived base paths through the API Gateway
 const AUTH_URL = `${API_GATEWAY_URL}/auth`;
 const CANVAS_URL = `${API_GATEWAY_URL}/canvas`;
@@ -31,6 +49,7 @@ async function request<T>(
   }
 
   const res = await fetch(url, { ...options, headers });
+  syncServerTime(res);
   const body = (await res.json()) as ApiResponse<T>;
 
   if (res.status === 429) {
@@ -84,11 +103,15 @@ export async function getSession(): Promise<ApiResponse<Session>> {
   return request<Session>(`${CANVAS_URL}/session`);
 }
 
-export async function getRateLimit(
-  userId: string,
-): Promise<ApiResponse<RateLimitInfo>> {
-  return request<RateLimitInfo>(
-    `${CANVAS_URL}/ratelimit?userId=${encodeURIComponent(userId)}`,
+export async function getRateLimit(): Promise<ApiResponse<RateLimitInfo>> {
+  return request<RateLimitInfo>(`${CANVAS_URL}/ratelimit`);
+}
+
+export async function getChanges(
+  since: string,
+): Promise<ApiResponse<CanvasData>> {
+  return request<CanvasData>(
+    `${CANVAS_URL}/changes?since=${encodeURIComponent(since)}`,
   );
 }
 

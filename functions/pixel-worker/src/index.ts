@@ -1,5 +1,5 @@
 import * as ff from "@google-cloud/functions-framework";
-import { Firestore } from "@google-cloud/firestore";
+import { Firestore, FieldValue } from "@google-cloud/firestore";
 import type { CloudEvent } from "@google-cloud/functions-framework";
 
 const db = new Firestore();
@@ -111,6 +111,7 @@ ff.cloudEvent("pixelWorker", async (cloudEvent: CloudEvent<PubSubData>) => {
         username: event.username,
         updatedAt: event.timestamp,
       },
+      lastModified: FieldValue.serverTimestamp(),
     },
     { merge: true },
   );

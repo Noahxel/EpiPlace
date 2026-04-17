@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CanvasData, Pixel, Session } from "../types";
-import { getCanvas, getSession } from "../services/api";
+import { getCanvas, getChanges, getSession } from "../services/api";
 import { CHUNK_SIZE } from "../types";
 
 export interface CanvasPixel extends Pixel {
@@ -8,12 +8,23 @@ export interface CanvasPixel extends Pixel {
   y: number;
 }
 
+function maxUpdatedAtMs(pixels: Iterable<CanvasPixel>): number {
+  let max = 0;
+  for (const p of pixels) {
+    const t = new Date(p.updatedAt).getTime();
+    if (t > max) max = t;
+  }
+  return max;
+}
+
 export function useCanvas(pollIntervalMs = 3000) {
   const [pixels, setPixels] = useState<Map<string, CanvasPixel>>(new Map());
   const [session, setSession] = useState<Session>({ status: "stopped" });
   const [loading, setLoading] = useState(true);
   const intervalRef = useRef<ReturnType<typeof setInterval>>(undefined);
-  // Track locally placed pixels with timestamps so poll doesn't overwrite them
+  const lastPollTimeRef = useRef<string | null>(null);
+  const prevSessionStatusRef = useRef<string>("stopped");
+  const forceFullReloadRef = useRef<boolean>(false);
   const localPixelsRef = useRef<
     Map<string, { pixel: CanvasPixel; placedAt: number }>
   >(new Map());
@@ -37,40 +48,73 @@ export function useCanvas(pollIntervalMs = 3000) {
     [],
   );
 
+  const applyLocalOverlay = useCallback(
+    (map: Map<string, CanvasPixel>): Map<string, CanvasPixel> => {
+      const now = Date.now();
+      const local = localPixelsRef.current;
+      for (const [key, entry] of local) {
+        if (now - entry.placedAt > 10_000) {
+          local.delete(key);
+        } else {
+          map.set(key, entry.pixel);
+        }
+      }
+      return map;
+    },
+    [],
+  );
+
   const fetchCanvas = useCallback(async () => {
     try {
-      const [canvasRes, sessionRes] = await Promise.all([
-        getCanvas(),
+      const needsFullLoad =
+        !lastPollTimeRef.current || forceFullReloadRef.current;
+      forceFullReloadRef.current = false;
+
+      const [dataRes, sessionRes] = await Promise.all([
+        needsFullLoad
+          ? getCanvas()
+          : getChanges(lastPollTimeRef.current!),
         getSession(),
       ]);
-      if (canvasRes.success && canvasRes.data) {
-        const serverPixels = parseCanvasData(canvasRes.data);
-        // Merge: keep local optimistic pixels for 10s grace period
-        const now = Date.now();
-        const local = localPixelsRef.current;
-        // Clean expired local entries
-        for (const [key, entry] of local) {
-          if (now - entry.placedAt > 10_000) {
-            local.delete(key);
-          }
-        }
-        // Overlay local pixels onto server data
-        for (const [key, entry] of local) {
-          serverPixels.set(key, entry.pixel);
-        }
-        setPixels(serverPixels);
-      }
+
       if (sessionRes.success && sessionRes.data) {
+        const newStatus = sessionRes.data.status;
+        // Force full reload when session transitions back to active (after reset)
+        if (prevSessionStatusRef.current !== "active" && newStatus === "active") {
+          forceFullReloadRef.current = true;
+        }
+        prevSessionStatusRef.current = newStatus;
         setSession(sessionRes.data);
+      }
+
+      if (dataRes.success && dataRes.data) {
+        if (needsFullLoad) {
+          const serverPixels = parseCanvasData(dataRes.data);
+          // Anchor to max server timestamp BEFORE overlay (local pixels have client timestamps)
+          const maxT = maxUpdatedAtMs(serverPixels.values());
+          lastPollTimeRef.current = new Date(maxT > 0 ? maxT - 2000 : 0).toISOString();
+          setPixels(applyLocalOverlay(serverPixels));
+        } else if (Object.keys(dataRes.data).length > 0) {
+          const changedPixels = parseCanvasData(dataRes.data);
+          const maxT = maxUpdatedAtMs(changedPixels.values());
+          if (maxT > 0) lastPollTimeRef.current = new Date(maxT - 2000).toISOString();
+          setPixels((prev) => {
+            const next = new Map(prev);
+            for (const [key, pixel] of changedPixels) {
+              next.set(key, pixel);
+            }
+            return applyLocalOverlay(next);
+          });
+        }
+        // Empty incremental response: keep same lastPollTimeRef (no new data to anchor to)
       }
     } catch (err) {
       console.error("Failed to fetch canvas:", err);
     } finally {
       setLoading(false);
     }
-  }, [parseCanvasData]);
+  }, [parseCanvasData, applyLocalOverlay]);
 
-  // Optimistic local update when user draws
   const setLocalPixel = useCallback(
     (x: number, y: number, color: string, userId: string, username: string) => {
       const key = `${x},${y}`;
@@ -82,7 +126,6 @@ export function useCanvas(pollIntervalMs = 3000) {
         username,
         updatedAt: new Date().toISOString(),
       };
-      // Store in local overlay so poll doesn't erase it
       localPixelsRef.current.set(key, { pixel, placedAt: Date.now() });
       setPixels((prev) => {
         const next = new Map(prev);
@@ -93,7 +136,6 @@ export function useCanvas(pollIntervalMs = 3000) {
     [],
   );
 
-  // Revert an optimistic pixel (e.g. when server rejects it)
   const removeLocalPixel = useCallback((x: number, y: number) => {
     const key = `${x},${y}`;
     localPixelsRef.current.delete(key);
