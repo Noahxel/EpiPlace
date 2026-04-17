@@ -1,7 +1,7 @@
 import * as ff from "@google-cloud/functions-framework";
 import { Firestore } from "@google-cloud/firestore";
 import { Storage } from "@google-cloud/storage";
-import { createCanvas } from "canvas";
+import sharp from "sharp";
 import type { CloudEvent } from "@google-cloud/functions-framework";
 
 const db = new Firestore();
@@ -65,23 +65,33 @@ ff.cloudEvent("snapshotWorker", async (cloudEvent: CloudEvent<PubSubData>) => {
       const chunkY = parseInt(parts[2]);
       const data = doc.data();
 
-      if (data.pixels) {
-        for (const [key, pixel] of Object.entries(data.pixels)) {
-          const [lx, ly] = key.split("_").map(Number);
-          const globalX = chunkX * CHUNK_SIZE + lx;
-          const globalY = chunkY * CHUNK_SIZE + ly;
-          minX = Math.min(minX, globalX);
-          minY = Math.min(minY, globalY);
-          maxX = Math.max(maxX, globalX);
-          maxY = Math.max(maxY, globalY);
-          allPixels.push({
-            x: globalX,
-            y: globalY,
-            color: (pixel as { color: string }).color,
-          });
-        }
+      // Support both nested { pixels: { "X_Y": {...} } } and flat { "pixels.X_Y": {...} }
+      const pixelEntries: Array<[string, { color: string }]> = data.pixels
+        ? Object.entries(data.pixels)
+        : Object.entries(data)
+            .filter(([k]) => k.startsWith("pixels."))
+            .map(([k, v]) => [k.slice("pixels.".length), v as { color: string }]);
+
+      for (const [key, pixel] of pixelEntries) {
+        const [lx, ly] = key.split("_").map(Number);
+        const globalX = chunkX * CHUNK_SIZE + lx;
+        const globalY = chunkY * CHUNK_SIZE + ly;
+        minX = Math.min(minX, globalX);
+        minY = Math.min(minY, globalY);
+        maxX = Math.max(maxX, globalX);
+        maxY = Math.max(maxY, globalY);
+        allPixels.push({ x: globalX, y: globalY, color: pixel.color });
       }
     });
+
+    if (allPixels.length === 0) {
+      await editInteractionResponse(
+        event.applicationId,
+        event.interactionToken,
+        "Canvas is empty! Nothing to snapshot.",
+      );
+      return;
+    }
 
     // Generate image
     const width = maxX - minX + 1;
@@ -91,36 +101,44 @@ ff.cloudEvent("snapshotWorker", async (cloudEvent: CloudEvent<PubSubData>) => {
       Math.min(10, Math.floor(1000 / Math.max(width, height))),
     );
 
-    const canvas = createCanvas(width * scale, height * scale);
-    const ctx = canvas.getContext("2d");
+    const imgWidth = width * scale;
+    const imgHeight = height * scale;
 
-    // White background
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillRect(0, 0, width * scale, height * scale);
+    // RGBA buffer, white background
+    const rawPixels = new Uint8Array(imgWidth * imgHeight * 4).fill(255);
 
-    // Draw pixels
     for (const pixel of allPixels) {
-      ctx.fillStyle = pixel.color;
-      ctx.fillRect(
-        (pixel.x - minX) * scale,
-        (pixel.y - minY) * scale,
-        scale,
-        scale,
-      );
+      const r = parseInt(pixel.color.slice(1, 3), 16);
+      const g = parseInt(pixel.color.slice(3, 5), 16);
+      const b = parseInt(pixel.color.slice(5, 7), 16);
+      const px = (pixel.x - minX) * scale;
+      const py = (pixel.y - minY) * scale;
+      for (let dy = 0; dy < scale; dy++) {
+        for (let dx = 0; dx < scale; dx++) {
+          const idx = ((py + dy) * imgWidth + (px + dx)) * 4;
+          rawPixels[idx] = r;
+          rawPixels[idx + 1] = g;
+          rawPixels[idx + 2] = b;
+          rawPixels[idx + 3] = 255;
+        }
+      }
     }
+
+    const buffer = await sharp(Buffer.from(rawPixels), {
+      raw: { width: imgWidth, height: imgHeight, channels: 4 },
+    })
+      .png()
+      .toBuffer();
 
     // Upload to Cloud Storage
     const filename = `snapshot_${Date.now()}.png`;
     const bucket = storage.bucket(BUCKET_NAME);
     const file = bucket.file(filename);
-    const buffer = canvas.toBuffer("image/png");
 
     await file.save(buffer, {
       metadata: { contentType: "image/png" },
     });
 
-    // Make publicly readable
-    await file.makePublic();
     const publicUrl = `https://storage.googleapis.com/${BUCKET_NAME}/${filename}`;
 
     // Update Discord with the snapshot

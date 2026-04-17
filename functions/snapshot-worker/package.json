@@ -9,13 +9,14 @@
     "watch": "tsc --watch"
   },
   "dependencies": {
-    "@google-cloud/functions-framework": "^3.4.0",
     "@google-cloud/firestore": "^7.11.0",
+    "@google-cloud/functions-framework": "^3.4.0",
     "@google-cloud/storage": "^7.15.0",
-    "canvas": "^3.1.0"
+    "sharp": "^0.33.5"
   },
   "devDependencies": {
-    "typescript": "~5.9.3",
-    "@types/node": "^22.0.0"
+    "@types/node": "^22.0.0",
+    "@types/sharp": "^0.31.1",
+    "typescript": "~5.9.3"
   }
 }

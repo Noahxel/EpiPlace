@@ -35,15 +35,13 @@ async function checkCooldown(userId: string): Promise<boolean> {
   const now = Date.now();
   const rateLimitRef = db.collection("rate_limits").doc(userId);
 
-  return db.runTransaction(async (t) => {
-    const doc = await t.get(rateLimitRef);
-
+  return db.runTransaction(async (tx) => {
+    const doc = await tx.get(rateLimitRef);
     if (doc.exists) {
-      const elapsed = now - (doc.data()!.lastPlaceTime as number);
-      if (elapsed < COOLDOWN_MS) return false;
+      const last = doc.data()!.lastPlaceTime as number;
+      if (now - last < COOLDOWN_MS) return false;
     }
-
-    t.set(rateLimitRef, { lastPlaceTime: now }, { merge: true });
+    tx.set(rateLimitRef, { lastPlaceTime: now });
     return true;
   });
 }
