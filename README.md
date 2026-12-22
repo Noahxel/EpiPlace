@@ -191,3 +191,7 @@ Tests cover:
 - **Cloud Monitoring dashboard**: request rate, 5xx error rate, request latency p99, Pub/Sub undelivered message count
 - **Alert policies**: 5xx error rate > 5/min, Pub/Sub message age > 30 s
 - All accessible at: [GCP Console → Monitoring](https://console.cloud.google.com/monitoring)
+
+## Authors
+
+Lucas Holczinger and Noah Le Veve, Epitech project.
